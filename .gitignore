@@ -1,0 +1,53 @@
+# Ignore everything in the repository root except .gitignore, frontend/, and backend/
+/*
+!.gitignore
+!frontend/
+!backend/
+
+# Dependencies & virtual environments
+node_modules/
+venv/
+.venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Next.js / frontend build outputs
+.next/
+out/
+build/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+
+# Environment & secret files (keep example templates)
+.env
+.env.*
+!.env.example
+!.env.local.example
+
+# Tests & coverage
+tests/
+test/
+__tests__/
+*.test.ts
+*.test.tsx
+*.test.js
+*.test.jsx
+*.spec.ts
+*.spec.tsx
+*.spec.js
+*.spec.jsx
+test_*.py
+*_test.py
+conftest.py
+pytest.ini
+.pytest_cache/
+.coverage
+coverage/
+
+# Backend runtime data & design review artifacts
+backend/data/
+.impeccable/

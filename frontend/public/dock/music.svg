@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="musicBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fb7185"/>
+      <stop offset="50%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#e11d48"/>
+    </linearGradient>
+    <filter id="musicShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" ry="26" fill="url(#musicBg)" filter="url(#musicShadow)"/>
+  
+  <!-- Double Musical Note -->
+  <g fill="#ffffff">
+    <!-- Left Note Head (tilted ellipse) -->
+    <ellipse cx="45" cy="86" rx="11" ry="8" transform="rotate(-20 45 86)"/>
+    <!-- Right Note Head (tilted ellipse) -->
+    <ellipse cx="83" cy="76" rx="11" ry="8" transform="rotate(-20 83 76)"/>
+    <!-- Left Stem -->
+    <rect x="52" y="38" width="5.5" height="46" rx="2.5"/>
+    <!-- Right Stem -->
+    <rect x="90" y="28" width="5.5" height="46" rx="2.5"/>
+    <!-- Connecting Beam -->
+    <polygon points="52,38 95.5,28 95.5,40 52,50"/>
+  </g>
+</svg>

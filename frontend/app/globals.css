@@ -1,0 +1,1186 @@
+@import "tailwindcss";
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Lumia OS design system. Spec: docs/frontend.md §4 (color) and §5 (glass).
+   Palette is derived from the Lumia logo: Ink (graphite), Pearl (warm
+   white) and Lumen (the one warm accent: "alive or selected"). No blue.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  /* Ink: graphite neutrals (near-zero chroma, hue 250) */
+  --ink-1000: oklch(0.11 0.004 250);
+  --ink-950: oklch(0.13 0.005 250);
+  --ink-900: oklch(0.16 0.005 250);
+  --ink-800: oklch(0.21 0.006 250);
+  --ink-700: oklch(0.28 0.006 250);
+  --ink-600: oklch(0.37 0.006 250);
+  --ink-500: oklch(0.5 0.005 250);
+  --ink-400: oklch(0.64 0.004 250);
+  --ink-300: oklch(0.78 0.003 250);
+  --ink-200: oklch(0.89 0.003 250);
+
+  /* Pearl: warm off-whites */
+  --pearl-0: oklch(0.995 0.002 90);
+  --pearl-50: oklch(0.98 0.003 90);
+  --pearl-100: oklch(0.96 0.004 90);
+  --pearl-200: oklch(0.93 0.005 90);
+  --pearl-300: oklch(0.88 0.006 90);
+
+  /* Lumen: the accent */
+  --lumen-200: oklch(0.93 0.07 90);
+  --lumen-300: oklch(0.88 0.12 85);
+  --lumen-400: oklch(0.82 0.15 80);
+  --lumen-500: oklch(0.76 0.16 72);
+  --lumen-600: oklch(0.64 0.15 62);
+  --lumen-700: oklch(0.5 0.12 55);
+
+  /* Window controls keep macOS colors on purpose (OS convention) */
+  --tl-close: #ff5f57;
+  --tl-min: #febc2e;
+  --tl-max: #28c840;
+  --tl-off: rgb(128 128 128 / 0.35);
+
+  /* Geometry and motion */
+  --r-window: 26px;
+  --r-inset: 18px; /* window radius minus its 8px inset: concentric */
+  --r-pop: 22px;
+  --r-dock: 28px;
+  --menubar-h: 28px;
+  --dock-band: 92px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --t-fast: 120ms;
+  --t-base: 200ms;
+  --t-win: 240ms;
+
+  /* Glass dials (Control Center "Clarity" scales --blur) */
+  --blur: 1;
+  --sat: 175%;
+}
+
+/* ── Dark (default: the builder at a desk in the evening) ─────────────────── */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --fg: rgb(255 255 255 / 0.94);
+  --fg-2: rgb(236 236 240 / 0.64);
+  --fg-3: rgb(236 236 240 / 0.4);
+
+  --accent: var(--lumen-400);
+  --on-accent: var(--ink-1000);
+  --accent-text: var(--lumen-300);
+  --accent-soft: oklch(0.82 0.15 80 / 0.16);
+  --accent-sel: oklch(0.82 0.15 80 / 0.38);
+  --accent-shadow: oklch(0.6 0.15 70 / 0.5);
+  --on-fg: var(--ink-1000);
+  --user-bubble: var(--lumen-400);
+  --on-user-bubble: var(--ink-1000);
+  --ring: var(--pearl-0);
+  --ok: oklch(0.76 0.16 152);
+  --danger: oklch(0.68 0.2 25);
+
+  --glass-chrome: rgb(14 14 16 / 0.46);
+  --glass-regular: rgb(26 26 29 / 0.56);
+  --glass-sidebar: rgb(26 26 29 / 0.4);
+  --glass-pop: rgb(26 26 29 / 0.7);
+  --glass-content: rgb(14 14 16 / 0.72);
+  --glass-control: rgb(255 255 255 / 0.1);
+  --glass-control-hover: rgb(255 255 255 / 0.16);
+  --glass-selected: rgb(255 255 255 / 0.17);
+  --rim-hi: rgb(255 255 255 / 0.3);
+  --rim-lo: rgb(255 255 255 / 0.06);
+  --edge: rgb(255 255 255 / 0.09);
+  --shadow-win: 0 28px 70px -14px rgb(2 2 3 / 0.7), 0 6px 18px -6px rgb(2 2 3 / 0.5);
+  --shadow-pop: 0 20px 48px -12px rgb(2 2 3 / 0.65), 0 4px 12px -4px rgb(2 2 3 / 0.45);
+  --sheen: 0.7;
+}
+
+/* ── Light (a full peer, tuned for daytime) ───────────────────────────────── */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --fg: rgb(5 4 7 / 0.88);
+  --fg-2: rgb(28 28 32 / 0.62);
+  --fg-3: rgb(28 28 32 / 0.38);
+
+  --accent: var(--lumen-500);
+  --on-accent: var(--ink-1000);
+  --accent-text: var(--lumen-700);
+  --accent-soft: oklch(0.76 0.16 72 / 0.18);
+  --accent-sel: oklch(0.76 0.16 72 / 0.4);
+  --accent-shadow: oklch(0.64 0.15 62 / 0.45);
+  --on-fg: var(--pearl-0);
+  --user-bubble: var(--ink-900);
+  --on-user-bubble: var(--pearl-0);
+  --ring: var(--ink-1000);
+  --ok: oklch(0.5 0.14 152);
+  --danger: oklch(0.54 0.2 25);
+
+  --glass-chrome: rgb(249 248 246 / 0.5);
+  --glass-regular: rgb(251 250 248 / 0.58);
+  --glass-sidebar: rgb(247 246 243 / 0.42);
+  --glass-pop: rgb(251 250 248 / 0.76);
+  --glass-content: rgb(253 252 251 / 0.78);
+  --glass-control: rgb(255 255 255 / 0.58);
+  --glass-control-hover: rgb(255 255 255 / 0.78);
+  --glass-selected: rgb(255 255 255 / 0.85);
+  --rim-hi: rgb(255 255 255 / 0.95);
+  --rim-lo: rgb(40 36 30 / 0.06);
+  --edge: rgb(40 36 30 / 0.1);
+  --shadow-win: 0 26px 60px -16px rgb(48 42 34 / 0.34), 0 6px 16px -6px rgb(48 42 34 / 0.22);
+  --shadow-pop: 0 18px 42px -12px rgb(48 42 34 / 0.32), 0 4px 10px -4px rgb(48 42 34 / 0.2);
+  --sheen: 0.9;
+}
+
+@theme inline {
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-accent-text: var(--accent-text);
+  --color-ok: var(--ok);
+  --color-danger: var(--danger);
+  --font-sans: var(--font-geist-sans), -apple-system, "SF Pro Text", system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", monospace;
+}
+
+/* ── Base ─────────────────────────────────────────────────────────────────── */
+html,
+body {
+  min-height: 100%;
+  background: var(--ink-1000);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Lock viewport only when the full-screen OS desktop is active */
+html:has([data-desktop]),
+body:has([data-desktop]) {
+  height: 100%;
+  overflow: hidden;
+}
+:root[data-theme="light"] body {
+  background: var(--pearl-100);
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+a {
+  text-underline-offset: 3px;
+}
+
+/* Browser surfaces carry the design too */
+::selection {
+  background: var(--accent-sel);
+}
+input,
+textarea {
+  caret-color: var(--accent);
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--fg-3) transparent;
+}
+/* In the base layer so Tailwind utilities (outline-none on inner inputs) can override it */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+}
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ═══ Liquid glass (docs/frontend.md §5) ═══════════════════════════════════
+   A glass surface is a BACKGROUND LAYER (<GlassLayer/>), never an ancestor of
+   other glass: backdrop-filter makes a backdrop root, which would flatten any
+   nested blur. Five parts: ground shadow, hairline edge, top-left specular
+   rim, dim counter-rim, and a soft sheen from above. */
+.glass {
+  --b: 32px;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(calc(var(--b) * var(--blur))) saturate(var(--sat));
+  backdrop-filter: blur(calc(var(--b) * var(--blur))) saturate(var(--sat));
+  box-shadow:
+    var(--shadow, 0 0 #0000),
+    inset 0 0 0 0.5px var(--edge),
+    inset 1px 1px 0 var(--rim-hi),
+    inset -1px -1px 0 var(--rim-lo);
+  isolation: isolate;
+  transition: box-shadow var(--t-base) var(--ease);
+}
+.glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(160deg, rgb(255 255 255 / 0.22) 0%, rgb(255 255 255 / 0) 38%);
+  mix-blend-mode: soft-light;
+  opacity: var(--sheen);
+}
+.glass-chrome {
+  --glass: var(--glass-chrome);
+  --b: 24px;
+  --shadow: var(--shadow-pop);
+}
+.glass-bar {
+  --glass: var(--glass-chrome);
+  --b: 24px;
+  box-shadow: inset 0 -0.5px 0 var(--edge);
+}
+.glass-bar::before {
+  display: none;
+}
+.glass-window {
+  --glass: var(--glass-regular);
+  --b: 32px;
+  --shadow: var(--shadow-win);
+}
+.glass-pop {
+  --glass: var(--glass-pop);
+  --b: 40px;
+  --shadow: var(--shadow-pop);
+}
+/* A window that is not in front: rim fades, shadow shrinks */
+.glass.is-inactive {
+  --rim-hi: color-mix(in oklab, var(--rim-hi) 40%, transparent);
+  --shadow: var(--shadow-pop);
+}
+
+/* Pointer-follow specular highlight (position set from refs, never state) */
+.glass.spec::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(140px circle at var(--mx, 50%) var(--my, -30%), rgb(255 255 255 / 0.3), transparent 60%);
+  mix-blend-mode: soft-light;
+  opacity: 0;
+  transition: opacity var(--t-base) var(--ease);
+}
+.spec-host:hover > .glass.spec::after {
+  opacity: 1;
+}
+
+/* Content tier: where people read. An alpha fill, not a blur. */
+.content-tier {
+  background: var(--glass-content);
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+}
+
+/* Control tier: small lighter glass, no blur of its own */
+.control {
+  background: var(--glass-control);
+  box-shadow:
+    inset 0 0 0 0.5px var(--edge),
+    inset 1px 1px 0 var(--rim-hi),
+    inset -1px -1px 0 var(--rim-lo);
+  transition:
+    background var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+.control:hover {
+  background: var(--glass-control-hover);
+}
+.control:active {
+  transform: scale(0.97);
+}
+.control[data-selected="true"] {
+  background: var(--glass-selected);
+}
+.control:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Primary action: Lumen, the only warm element */
+.btn-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.45),
+    inset 0 -1px 0 rgb(0 0 0 / 0.12),
+    0 6px 14px -6px var(--accent-shadow);
+  transition: transform var(--t-fast) var(--ease), filter var(--t-fast) var(--ease);
+}
+.btn-primary:hover {
+  filter: brightness(1.06);
+}
+.btn-primary:active {
+  transform: scale(0.97);
+}
+
+/* ═══ Reduce transparency / contrast (OS settings or the Control Center) ═══ */
+html[data-reduce-transparency="true"] {
+  --glass-chrome: var(--ink-900);
+  --glass-regular: var(--ink-800);
+  --glass-sidebar: var(--ink-800);
+  --glass-pop: var(--ink-800);
+  --glass-content: var(--ink-900);
+  --sheen: 0;
+}
+html[data-reduce-transparency="true"][data-theme="light"] {
+  --glass-chrome: var(--pearl-100);
+  --glass-regular: var(--pearl-50);
+  --glass-sidebar: var(--pearl-100);
+  --glass-pop: var(--pearl-50);
+  --glass-content: var(--pearl-0);
+}
+html[data-reduce-transparency="true"] .glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --sheen: 0;
+  }
+  .glass {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --edge: rgb(128 128 128 / 0.6);
+    --sat: 100%;
+  }
+}
+
+/* ═══ Wallpapers: authored in CSS, anchored by the Lumia ring ═════════════ */
+.wp {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  /* Obsidian: graphite with a warm Lumen bloom */
+  background:
+    radial-gradient(58% 50% at 78% 16%, oklch(0.3 0.012 250 / 0.9), transparent 70%),
+    radial-gradient(52% 52% at 10% 90%, oklch(0.3 0.07 45 / 0.75), transparent 70%),
+    radial-gradient(34% 30% at 88% 94%, oklch(0.74 0.13 72 / 0.32), transparent 72%), oklch(0.14 0.006 250);
+}
+.wp[data-wp="dune"],
+:root[data-theme="light"] .wp[data-wp="auto"] {
+  /* Dune: warm stone and sand */
+  background:
+    radial-gradient(55% 50% at 20% 16%, oklch(0.86 0.05 70 / 0.9), transparent 70%),
+    radial-gradient(50% 50% at 90% 90%, oklch(0.85 0.07 45 / 0.8), transparent 70%),
+    radial-gradient(40% 36% at 66% 26%, oklch(0.99 0.01 90 / 0.85), transparent 70%), oklch(0.92 0.02 85);
+}
+.wp[data-wp="ember"] {
+  /* Ember: umber into rust and peach */
+  background:
+    radial-gradient(55% 50% at 20% 12%, oklch(0.34 0.08 40 / 0.9), transparent 70%),
+    radial-gradient(60% 45% at 70% 100%, oklch(0.72 0.14 52 / 0.62), transparent 72%), oklch(0.15 0.025 40);
+}
+/* Fine grain: ties the wallpaper to the stippled logo and prevents banding */
+.wp::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.07;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+.wp-ring {
+  position: absolute;
+  right: -3vmin;
+  top: 50%;
+  width: 74vmin;
+  height: auto;
+  transform: translateY(-52%);
+  opacity: 0.55;
+  pointer-events: none;
+  user-select: none;
+}
+.wp[data-wp="dune"] .wp-ring,
+:root[data-theme="light"] .wp[data-wp="auto"] .wp-ring {
+  filter: invert(1);
+  opacity: 0.3;
+}
+.wp[data-wp="ember"] .wp-ring {
+  opacity: 0.5;
+}
+
+/* The mark is white on transparent; on light surfaces it inverts to deep ink */
+:root[data-theme="light"] .mark {
+  filter: invert(1);
+}
+
+/* ═══ App icons: layered SVG marks (components/icons/AppIcon.tsx) ═══════════ */
+.app-icon {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ═══ Controls ════════════════════════════════════════════════════════════ */
+/* Fat pill range (Control Center reference) */
+.pill-range {
+  --p: 50%;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 28px;
+  border-radius: 999px;
+  /* the fill never shrinks under the glyph */
+  background: linear-gradient(to right, var(--fg) 0 max(var(--p), 34px), var(--glass-control) max(var(--p), 34px) 100%);
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+  cursor: default;
+}
+.pill-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--pearl-0);
+  box-shadow: 0 2px 6px -1px rgb(0 0 0 / 0.4), 0 0 0 0.5px rgb(0 0 0 / 0.15);
+}
+.pill-range::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--pearl-0);
+  box-shadow: 0 2px 6px -1px rgb(0 0 0 / 0.4);
+}
+
+/* ═══ Boot ════════════════════════════════════════════════════════════════ */
+html[data-boot="skip"] .boot {
+  display: none;
+}
+@keyframes boot-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.boot-bar {
+  transform-origin: left center;
+  animation: boot-fill 1000ms var(--ease) forwards;
+}
+@keyframes shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* Browser: the "blank page?" hint fades in, holds, then leaves. */
+@keyframes browser-hint {
+  0% { opacity: 0; transform: translateY(4px); }
+  12%, 80% { opacity: 1; transform: none; }
+  100% { opacity: 0; }
+}
+
+/* ═══ Dynamic Island (components/island) ═══════════════════════════════════
+   The MacBook notch: hardware, so pure black and glass-free in both themes, flush with the top edge,
+   flat on top with rounded bottom corners. The ears are the inverse curves where it meets the menu
+   bar. Its text tokens are pinned to the dark set because the surface never changes with the theme. */
+.island-shell {
+  color-scheme: dark;
+  color: var(--fg);
+  --fg: rgb(255 255 255 / 0.94);
+  --fg-2: rgb(236 236 240 / 0.64);
+  --fg-3: rgb(236 236 240 / 0.4);
+  --accent: var(--lumen-400);
+  --on-accent: var(--ink-1000);
+  --accent-text: var(--lumen-300);
+  --accent-soft: oklch(0.82 0.15 80 / 0.16);
+  --glass-control: rgb(255 255 255 / 0.1);
+  --glass-control-hover: rgb(255 255 255 / 0.16);
+  --glass-selected: rgb(255 255 255 / 0.17);
+  --rim-hi: rgb(255 255 255 / 0.22);
+  --rim-lo: rgb(255 255 255 / 0.05);
+  --edge: rgb(255 255 255 / 0.09);
+  --ring: var(--pearl-0);
+  --ok: oklch(0.76 0.16 152);
+  --danger: oklch(0.68 0.2 25);
+}
+.island {
+  background: #000;
+}
+.island-notch::before,
+.island-notch::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+.island-notch::before {
+  right: 100%;
+  background: radial-gradient(circle at 0 100%, transparent 9.5px, #000 10px);
+}
+.island-notch::after {
+  left: 100%;
+  background: radial-gradient(circle at 100% 100%, transparent 9.5px, #000 10px);
+}
+/* Expanded states lift off the wallpaper with an offset ground shadow (never a halo). */
+.island-notch:not([data-state="idle"]) .island {
+  box-shadow: 0 14px 28px -10px rgb(0 0 0 / 0.55);
+}
+.island-eq i {
+  display: block;
+  width: 2.5px;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+  transform: scaleY(0.25);
+  transform-origin: bottom;
+}
+.island-eq[data-playing="false"] i {
+  opacity: 0.5;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-reduce-motion="true"]) .island-eq[data-playing="true"] i {
+    animation: island-eq 0.9s ease-in-out infinite;
+  }
+  html:not([data-reduce-motion="true"]) .island-eq[data-playing="true"] i:nth-child(2) {
+    animation-delay: -0.35s;
+    animation-duration: 0.75s;
+  }
+  html:not([data-reduce-motion="true"]) .island-eq[data-playing="true"] i:nth-child(3) {
+    animation-delay: -0.6s;
+    animation-duration: 1.05s;
+  }
+  html:not([data-reduce-motion="true"]) .island-eq[data-playing="true"] i:nth-child(4) {
+    animation-delay: -0.2s;
+  }
+}
+html[data-reduce-motion="true"] .island-eq[data-playing="true"] i,
+.island-eq[data-playing="true"] i {
+  transform: scaleY(0.7);
+}
+@keyframes island-eq {
+  0%,
+  100% {
+    transform: scaleY(0.25);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.island-dots i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.45;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-reduce-motion="true"]) .island-dots i {
+    animation: island-dot 1.1s var(--ease, ease) infinite;
+  }
+  html:not([data-reduce-motion="true"]) .island-dots i:nth-child(2) {
+    animation-delay: 0.14s;
+  }
+  html:not([data-reduce-motion="true"]) .island-dots i:nth-child(3) {
+    animation-delay: 0.28s;
+  }
+}
+@keyframes island-dot {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+/* ═══ App workspaces (components/apps/{assistant,research,data,designer,crew,create}) ═══
+   Namespaced per app. --ws-tone is APPS[id].tone: used for focus rings, small chips and empty-state
+   line art only, never as a wash. Lumen stays "alive / selected / primary". */
+.ws {
+  --ws-ink: color-mix(in oklch, var(--ws-tone, var(--accent)) 68%, var(--pearl-0));
+  --ws-ring: var(--ws-ink);
+  --ws-sunk: rgb(0 0 0 / 0.2);
+  --ws-rail: rgb(255 255 255 / 0.035);
+}
+:root[data-theme="light"] .ws {
+  --ws-ink: color-mix(in oklch, var(--ws-tone, var(--accent)) 52%, var(--ink-1000));
+  --ws-sunk: rgb(48 42 34 / 0.06);
+  --ws-rail: rgb(48 42 34 / 0.035);
+}
+.ws :focus-visible {
+  outline-color: var(--ws-ring);
+}
+.ws-chip {
+  background: color-mix(in oklch, var(--ws-tone, var(--accent)) 15%, transparent);
+  color: var(--ws-ink);
+  box-shadow: inset 0 0 0 0.5px color-mix(in oklch, var(--ws-tone, var(--accent)) 38%, transparent);
+}
+.ws-art {
+  display: block;
+  overflow: visible;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-reduce-motion="true"]) .ws-art-orbit {
+    animation: ws-spin 16s linear infinite;
+  }
+  html:not([data-reduce-motion="true"]) .ws-art-float {
+    animation: ws-float 4.2s ease-in-out infinite alternate;
+  }
+  html:not([data-reduce-motion="true"]) .ws-art-pulse {
+    animation: ws-pulse 2.4s ease-in-out infinite;
+  }
+  html:not([data-reduce-motion="true"]) .ws-art-spark {
+    animation: ws-spark 2.8s ease-in-out infinite;
+  }
+  html:not([data-reduce-motion="true"]) .ws-art-draw {
+    stroke-dasharray: 220;
+    animation: ws-draw 3.4s var(--ease) infinite alternate;
+  }
+  html:not([data-reduce-motion="true"]) .ws-mic::after {
+    animation: ws-breathe 3.4s var(--ease) infinite;
+  }
+  html:not([data-reduce-motion="true"]) .cr-hero {
+    animation: ws-rise 320ms var(--ease) both;
+  }
+  html:not([data-reduce-motion="true"]) .cw-shimmer {
+    animation: ws-slide 1.5s linear infinite;
+  }
+  html:not([data-reduce-motion="true"]) .dz-pending::after {
+    animation: shimmer 1.6s var(--ease) infinite;
+  }
+  html:not([data-reduce-motion="true"]) .ws-lb-img {
+    animation: ws-zoom 200ms var(--ease) both;
+  }
+}
+@keyframes ws-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes ws-float {
+  to {
+    transform: translateY(-4px);
+  }
+}
+@keyframes ws-pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+@keyframes ws-spark {
+  50% {
+    transform: scale(0.7) rotate(14deg);
+    opacity: 0.6;
+  }
+}
+@keyframes ws-draw {
+  from {
+    stroke-dashoffset: 220;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes ws-breathe {
+  from {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  to {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+@keyframes ws-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+@keyframes ws-slide {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes ws-zoom {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+/* Title band: an app that supplies its own toolbar replaces the centered title */
+.win-band:has([data-win-toolbar] [data-toolbar]) h2 {
+  display: none;
+}
+
+/* ── Assistant: full bleed, quiet chrome ─────────────────────────────────── */
+[data-kind="assistant"] .content-tier {
+  background: color-mix(in oklab, var(--glass-content) 28%, transparent);
+  box-shadow: none;
+}
+[data-kind="assistant"] .win-band h2 {
+  opacity: 0;
+  transition: opacity var(--t-base) var(--ease);
+}
+[data-kind="assistant"] .win-band:hover h2 {
+  opacity: 0.55;
+}
+.ws-mic {
+  position: relative;
+  flex-shrink: 0;
+  background: var(--glass-control);
+  color: var(--fg);
+  box-shadow:
+    inset 0 0 0 0.5px var(--edge),
+    inset 1px 1px 0 var(--rim-hi),
+    inset -1px -1px 0 var(--rim-lo),
+    0 10px 22px -12px rgb(0 0 0 / 0.5);
+  transition:
+    background var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+.ws-mic:hover {
+  background: var(--glass-control-hover);
+}
+.ws-mic:active {
+  transform: scale(0.96);
+}
+.ws-mic::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklch, var(--ws-tone) 55%, transparent);
+  pointer-events: none;
+}
+.ws-suggest {
+  transition:
+    color var(--t-fast) var(--ease),
+    transform var(--t-base) var(--ease);
+}
+.ws-suggest:hover {
+  transform: translateX(4px);
+}
+
+/* ── Research: report canvas, outline rail, sources rail ─────────────────── */
+.ws-research .rs-grid {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr) 292px;
+}
+.ws-research .rs-sources {
+  background: var(--ws-rail);
+  border-left: 1px solid var(--edge);
+}
+.ws-research .ws-outline-item {
+  transition:
+    color var(--t-fast) var(--ease),
+    background var(--t-fast) var(--ease);
+}
+.ws-research .ws-outline-item[aria-current="location"] {
+  background: var(--glass-selected);
+}
+.ws-research .ws-source {
+  transition: background var(--t-fast) var(--ease);
+}
+.ws-research .md h1 {
+  font-size: 26px;
+  letter-spacing: -0.025em;
+  margin: 1.6em 0 0.5em;
+}
+.ws-research .md h2 {
+  font-size: 21px;
+  letter-spacing: -0.02em;
+  margin: 1.7em 0 0.45em;
+  padding-top: 0.2em;
+}
+.ws-research .md h3 {
+  font-size: 16.5px;
+  margin: 1.4em 0 0.35em;
+}
+.ws-research .md p {
+  margin: 0.85em 0;
+}
+.ws-research .md > h1:first-child,
+.ws-research .md > h2:first-child {
+  margin-top: 0.2em;
+}
+@container (max-width: 920px) {
+  .ws-research .rs-grid {
+    grid-template-columns: minmax(0, 1fr) 260px;
+  }
+  .ws-research .rs-outline {
+    display: none;
+  }
+}
+@container (max-width: 700px) {
+  .ws-research .rs-grid {
+    grid-template-columns: minmax(0, 1fr);
+    position: relative;
+  }
+  .ws-research .rs-tabs {
+    display: flex;
+  }
+  .ws-research .rs-grid[data-pane="report"] .rs-sources {
+    display: none;
+  }
+  .ws-research .rs-grid[data-pane="sources"] .rs-canvas > :not(.rs-tabs) {
+    display: none;
+  }
+  .ws-research .rs-grid[data-pane="sources"] .rs-sources {
+    border-left: 0;
+    position: absolute;
+    inset: 48px 0 0 0;
+  }
+}
+
+/* ── Data: dataset rail, chart plate, notebook drawer ────────────────────── */
+.ws-data .ds-grid {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+}
+.ws-data .ds-rail {
+  background: var(--ws-rail);
+  border-right: 1px solid var(--edge);
+}
+.ws-data .ds-drop {
+  border: 1.5px dashed color-mix(in oklch, var(--ws-tone) 46%, var(--edge));
+  cursor: default;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+.ws-data .ds-drop:hover,
+.ws-data .ds-drop.is-over {
+  background: color-mix(in oklch, var(--ws-tone) 12%, transparent);
+  border-color: var(--ws-ink);
+}
+.ws-data .ds-file {
+  transition: background var(--t-fast) var(--ease);
+}
+.ws-data .ds-file:hover {
+  background: var(--glass-control);
+}
+.ws-data .ds-file.is-on {
+  background: var(--glass-selected);
+}
+.ws-data .ds-plate {
+  background: var(--ws-sunk);
+  border-radius: 16px;
+  padding: 12px;
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+}
+.ws-data .ds-plate img {
+  background: #fdfcfa;
+  border-radius: 10px;
+}
+.ws-data .ds-thumb {
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+  opacity: 0.7;
+}
+.ws-data .ds-thumb.is-on {
+  opacity: 1;
+  outline: 2px solid var(--ws-ink);
+  outline-offset: 1px;
+}
+.ws-data .ds-notebook {
+  background: var(--ws-sunk);
+  border-top: 1px solid var(--edge);
+}
+.ws-data .ds-cell + .ds-cell {
+  border-top: 1px solid var(--edge);
+}
+.ws-data .ds-prompt {
+  border-top: 1px solid var(--edge);
+}
+.ws-data .ds-dropveil {
+  background: color-mix(in oklch, var(--ws-tone) 14%, var(--glass-content));
+  box-shadow: inset 0 0 0 1.5px var(--ws-ink);
+}
+@container (max-width: 700px) {
+  .ws-data .ds-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .ws-data .ds-rail {
+    flex-direction: row;
+    border-right: 0;
+    border-bottom: 1px solid var(--edge);
+    padding: 8px 12px;
+    max-height: 76px;
+    align-items: center;
+  }
+  .ws-data .ds-drop {
+    flex-direction: row;
+    padding: 8px 12px;
+    flex-shrink: 0;
+  }
+  .ws-data .ds-drop span:last-of-type {
+    display: none;
+  }
+  .ws-data .ds-list {
+    display: flex;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 6px;
+  }
+  .ws-data .ds-list > div:first-child {
+    display: none;
+  }
+  .ws-data .ds-list ul {
+    display: flex;
+    gap: 6px;
+  }
+  .ws-data .ds-file {
+    width: 160px;
+  }
+}
+
+/* ── Designer: a light table with a docked prompt bar ───────────────────── */
+.ws-designer .dz-canvas {
+  background: var(--ws-sunk);
+}
+.ws-designer .dz-bar {
+  border-top: 1px solid var(--edge);
+  background: var(--glass-content);
+}
+.ws-designer .dz-batch {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+}
+.ws-designer .dz-batch[data-n="1"] {
+  grid-template-columns: minmax(0, 460px);
+}
+.ws-designer .dz-batch[data-n="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 680px;
+}
+.ws-designer .dz-batch[data-n="3"] {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  max-width: 780px;
+}
+.ws-designer .dz-batch[data-n="3"] > .dz-tile:first-child {
+  grid-row: span 2;
+  aspect-ratio: auto;
+}
+.ws-designer .dz-batch[data-n="4"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.ws-designer .dz-tile {
+  aspect-ratio: 1;
+  border-radius: 16px;
+  background: var(--glass-control);
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+  position: relative;
+  overflow: hidden;
+}
+.ws-designer .dz-pending::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, var(--glass-control-hover), transparent);
+}
+.ws-designer .dz-actions {
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity var(--t-base) var(--ease),
+    transform var(--t-base) var(--ease);
+}
+.ws-designer .dz-tile:hover .dz-actions,
+.ws-designer .dz-tile:focus-within .dz-actions {
+  opacity: 1;
+  transform: none;
+}
+@media (hover: none) {
+  .ws-designer .dz-actions {
+    opacity: 1;
+    transform: none;
+  }
+}
+.ws-designer .dz-act {
+  background: rgb(10 10 12 / 0.62);
+  color: #fff;
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.25);
+}
+.ws-designer .dz-act:hover {
+  background: rgb(10 10 12 / 0.8);
+}
+.ws-lightbox {
+  --lb-fg: rgb(255 255 255 / 0.92);
+  --lb-fg-2: rgb(255 255 255 / 0.62);
+  background: rgb(8 8 9 / 0.92);
+  color: var(--lb-fg);
+  border-radius: 18px;
+}
+.ws-lightbox :focus-visible {
+  outline-color: #fff;
+}
+.ws-lb-btn {
+  background: rgb(255 255 255 / 0.12);
+  color: #fff;
+  transition: background var(--t-fast) var(--ease);
+}
+.ws-lb-btn:hover {
+  background: rgb(255 255 255 / 0.22);
+}
+.ws-lb-img {
+  box-shadow: 0 24px 60px -16px rgb(0 0 0 / 0.7);
+}
+
+/* ── Crew: the plan board ────────────────────────────────────────────────── */
+.ws-crew .cw-goal {
+  border-bottom: 1px solid var(--edge);
+}
+.ws-crew .cw-cols {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+.ws-crew .cw-col {
+  background: var(--ws-rail);
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+  min-height: 120px;
+}
+.ws-crew .cw-card {
+  background: var(--glass-control);
+  box-shadow:
+    inset 0 0 0 0.5px var(--edge),
+    inset 1px 1px 0 var(--rim-hi),
+    inset -1px -1px 0 var(--rim-lo);
+}
+.ws-crew .cw-card.is-queued {
+  opacity: 0.74;
+}
+.ws-crew .cw-card.is-running {
+  background: var(--accent-soft);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklch, var(--accent) 50%, transparent),
+    inset 1px 1px 0 var(--rim-hi);
+}
+.ws-crew .cw-shimmer {
+  background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
+  background-size: 200% 100%;
+}
+.ws-crew .cw-log {
+  border-left: 1px solid var(--edge);
+}
+@container (max-width: 720px) {
+  .ws-crew .cw-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ── Create: launcher, build stepper, hero ───────────────────────────────── */
+.ws-create .cr-launch {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+@container (max-width: 700px) {
+  .ws-create .cr-launch {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+}
+.ws-create .cr-brief:focus {
+  outline: 2px solid var(--ws-ring);
+  outline-offset: 2px;
+}
+.ws-create .cr-tpl {
+  transition: background var(--t-fast) var(--ease);
+}
+.ws-create .cr-tpl:hover {
+  background: var(--glass-control);
+}
+.ws-create .cr-tpl.is-on {
+  background: var(--glass-selected);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--ws-tone) 55%, transparent);
+}
+.ws-create .cr-radio {
+  box-shadow: inset 0 0 0 1.5px var(--fg-3);
+}
+.ws-create .cr-radio.is-on {
+  box-shadow: inset 0 0 0 1.5px var(--ws-ink);
+}
+.ws-create .cr-radio.is-on::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.ws-create .cr-node {
+  background: var(--glass-control);
+  color: var(--fg-3);
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+}
+.ws-create .cr-node.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 55%, transparent);
+}
+.ws-create .cr-node.is-done {
+  background: color-mix(in oklch, var(--ok) 18%, transparent);
+  color: var(--ok);
+}
+.ws-create .cr-node.is-failed {
+  background: color-mix(in oklch, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+.ws-create .cr-rail {
+  background: var(--edge);
+}
+.ws-create .cr-rail.is-done {
+  background: var(--ok);
+}
+.ws-create .cr-log {
+  border-left: 1px solid var(--edge);
+}
+
+.ws-designer .dz-ghost {
+  background: transparent;
+  box-shadow: none;
+  border: 1.5px dashed color-mix(in oklch, var(--ws-tone) 42%, var(--edge));
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.ws-designer .dz-ghost:hover {
+  background: color-mix(in oklch, var(--ws-tone) 10%, transparent);
+  border-color: var(--ws-ink);
+}
+.ws-crew .cw-ghost {
+  border: 1.5px dashed var(--edge);
+}

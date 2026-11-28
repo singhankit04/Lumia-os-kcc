@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <filter id="photosShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.25"/>
+    </filter>
+  </defs>
+  <!-- White squircle base -->
+  <rect x="8" y="8" width="112" height="112" rx="26" ry="26" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5" filter="url(#photosShadow)"/>
+  
+  <!-- Flower Petals radiating from center (64, 64) -->
+  <g transform="translate(64,64)">
+    <!-- 8 Petals spaced at 45 degrees -->
+    <!-- Top: Yellow -->
+    <path d="M -9,-38 C -9,-48 9,-48 9,-38 C 9,-20 0,-10 0,-10 C 0,-10 -9,-20 -9,-38 Z" fill="#eab308" opacity="0.88"/>
+    <!-- Top-Right: Orange -->
+    <g transform="rotate(45)">
+      <path d="M -9,-38 C -9,-48 9,-48 9,-38 C 9,-20 0,-10 0,-10 C 0,-10 -9,-20 -9,-38 Z" fill="#f97316" opacity="0.88"/>
+    </g>
+    <!-- Right: Red -->
+    <g transform="rotate(90)">
+      <path d="M -9,-38 C -9,-48 9,-48 9,-38 C 9,-20 0,-10 0,-10 C 0,-10 -9,-20 -9,-38 Z" fill="#ef4444" opacity="0.88"/>
+    </g>
+    <!-- Bottom-Right: Magenta/Pink -->
+    <g transform="rotate(135)">
+      <path d="M -9,-38 C -9,-48 9,-48 9,-38 C 9,-20 0,-10 0,-10 C 0,-10 -9,-20 -9,-38 Z" fill="#ec4899" opacity="0.88"/>
+    </g>
+    <!-- Bottom: Purple -->
+    <g transform="rotate(180)">
+      <path d="M -9,-38 C -9,-48 9,-48 9,-38 C 9,-20 0,-10 0,-10 C 0,-10 -9,-20 -9,-38 Z" fill="#8b5cf6" opacity="0.88"/>
+    </g>
+    <!-- Bottom-Left: Blue -->
+    <g transform="rotate(225)">
+      <path d="M -9,-38 C -9,-48 9,-48 9,-38 C 9,-20 0,-10 0,-10 C 0,-10 -9,-20 -9,-38 Z" fill="#3b82f6" opacity="0.88"/>
+    </g>
+    <!-- Left: Teal -->
+    <g transform="rotate(270)">
+      <path d="M -9,-38 C -9,-48 9,-48 9,-38 C 9,-20 0,-10 0,-10 C 0,-10 -9,-20 -9,-38 Z" fill="#14b8a6" opacity="0.88"/>
+    </g>
+    <!-- Top-Left: Green -->
+    <g transform="rotate(315)">
+      <path d="M -9,-38 C -9,-48 9,-48 9,-38 C 9,-20 0,-10 0,-10 C 0,-10 -9,-20 -9,-38 Z" fill="#22c55e" opacity="0.88"/>
+    </g>
+    <!-- Center white core dot -->
+    <circle cx="0" cy="0" r="7" fill="#ffffff" stroke="#f1f5f9" stroke-width="1.5"/>
+  </g>
+</svg>
