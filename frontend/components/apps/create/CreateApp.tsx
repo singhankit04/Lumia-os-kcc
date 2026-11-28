@@ -5,6 +5,7 @@ import { ArrowRight, Check, Copy, LoaderCircle, MessagesSquare, SquarePen, Trian
 import { useMemo, useState } from "react";
 import AgentChat from "@/components/chat/AgentChat";
 import { Markdown } from "@/components/chat/Markdown";
+import ModelPicker from "@/components/chat/ModelPicker";
 import { useAgentSession } from "@/hooks/useAgentSession";
 import { useOS } from "@/hooks/useOS";
 import { APPS } from "@/lib/apps";
@@ -105,6 +106,7 @@ export default function CreateApp() {
             </span>
           )}
         </span>
+        <ModelPicker sessionId={s.sessionId} compact />
         {started && (
           <>
             <ToolButton label={log ? "Hide build log" : "Show build log"} pressed={log} onClick={() => setLog((l) => !l)}>

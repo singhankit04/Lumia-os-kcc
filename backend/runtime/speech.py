@@ -25,7 +25,8 @@ GROQ_SPEECH_URL = "https://api.groq.com/openai/v1/audio/speech"
 GROQ_VOICES = ["autumn", "diana", "hannah", "austin", "daniel", "troy"]
 AURA_VOICES = ["luna", "asteria", "stella", "athena", "hera", "orion", "arcas", "perseus", "angus", "orpheus", "helios", "zeus"]
 OPENAI_VOICES = ["nova", "alloy", "shimmer", "echo", "fable", "onyx", "coral", "sage"]
-MAX_CHARS = {"groq": 190, "cloudflare": 480, "openai": 1500}  # per request, per provider
+GEMINI_TTS_VOICES = ["Kore", "Puck", "Charon", "Fenrir", "Aoede"]
+MAX_CHARS = {"groq": 190, "cloudflare": 480, "google": 1200, "nvidia": 1000, "openai": 1500}  # per request, per provider
 COOLDOWN_SEC = 600
 CACHE_SIZE = 64
 
@@ -158,11 +159,27 @@ class SpeechService:
     def voices(self) -> dict:
         return {"groq": GROQ_VOICES, "cloudflare": AURA_VOICES, "openai": OPENAI_VOICES}
 
-    def _configured(self, name: str, groq_key: str = "") -> bool:
+    def _cf_creds(self) -> Tuple[str, str]:
+        acct_alt = (getattr(self.s, "cloudfare_account_id", "") or "").strip()
+        tok_alt = (getattr(self.s, "cloudfare_api_key", "") or "").strip()
+        if acct_alt and tok_alt and not tok_alt.startswith("your_"):
+            return acct_alt, tok_alt
+        acct = (getattr(self.s, "cf_account_id", "") or acct_alt).strip()
+        tok = (getattr(self.s, "cf_api_token", "") or tok_alt).strip()
+        return acct, tok
+
+    def _configured(self, name: str, groq_key: str = "", google_key: str = "", nvidia_key: str = "") -> bool:
         if name == "groq":
             return bool((groq_key or self.s.groq_api_key) and not (groq_key or self.s.groq_api_key).startswith("your_"))
         if name == "cloudflare":
-            return bool(self.s.cf_account_id and self.s.cf_api_token and not self.s.cf_api_token.startswith("your_"))
+            acct, tok = self._cf_creds()
+            return bool(acct and tok and not tok.startswith("your_"))
+        if name == "google":
+            k = (google_key or getattr(self.s, "google_api_key", "")).strip()
+            return bool(k and not k.startswith("your_"))
+        if name == "nvidia":
+            k = (nvidia_key or getattr(self.s, "nvidia_api_key", "")).strip()
+            return bool(k and not k.startswith("your_"))
         if name == "openai":
             k = self.s.openai_api_key
             return bool(k and not k.startswith("your_"))
@@ -174,22 +191,47 @@ class SpeechService:
                     "cooling_down": self._cooldown.get(n, 0) > now} for n in self.order()}
 
     # public API --------------------------------------------------------
-    async def synthesize(self, text: str, voice: str = "", groq_key: str = "") -> Tuple[bytes, str, str]:
+    async def synthesize(
+        self,
+        text: str,
+        voice: str = "",
+        groq_key: str = "",
+        *,
+        tts_provider: str = "auto",
+        tts_model: str = "auto",
+        google_key: str = "",
+        nvidia_key: str = "",
+    ) -> Tuple[bytes, str, str]:
         """Returns (audio bytes, mime type, provider used). Raises SpeechUnavailable when every provider failed."""
         text = " ".join((text or "").split())
         if not text:
             raise ValueError("nothing to speak")
-        key = (tuple(self.order()), voice, text)
+        pref = (tts_provider or "auto").strip().lower()
+        pref_model = (tts_model or "auto").strip() or "auto"
+        key = (pref, pref_model, tuple(self.order()), voice, text)
         hit = self._cache.get(key)
         if hit is not None:
             self._cache.move_to_end(key)
             return hit
+
+        chain = [pref] if pref in MAX_CHARS else self.order()
+        if pref == "auto":
+            for extra in ("google", "nvidia"):
+                if extra not in chain and self._configured(extra, groq_key, google_key, nvidia_key):
+                    chain.append(extra)
+
         errors: List[str] = []
-        for name in self.order():
-            if not self._configured(name, groq_key) or self._cooldown.get(name, 0) > self._now():
+        for name in chain:
+            if not self._configured(name, groq_key, google_key, nvidia_key):
+                continue
+            if pref != name and self._cooldown.get(name, 0) > self._now():
                 continue
             try:
-                result = await self._run_provider(name, text, voice, groq_key)
+                model_override = pref_model if (pref == name and pref_model != "auto") else ""
+                result = await self._run_provider(
+                    name, text, voice, groq_key,
+                    model_override=model_override, google_key=google_key, nvidia_key=nvidia_key,
+                )
             except ProviderError as exc:
                 errors.append(f"{name}: {exc}")
                 if exc.sticky:
@@ -202,17 +244,33 @@ class SpeechService:
             return result
         raise SpeechUnavailable("; ".join(errors) or "no speech provider is configured")
 
-    async def _run_provider(self, name: str, text: str, voice: str, groq_key: str) -> Tuple[bytes, str, str]:
+    async def _run_provider(
+        self,
+        name: str,
+        text: str,
+        voice: str,
+        groq_key: str,
+        *,
+        model_override: str = "",
+        google_key: str = "",
+        nvidia_key: str = "",
+    ) -> Tuple[bytes, str, str]:
         chunks = split_sentences(text, MAX_CHARS[name]) or [text]
         if name == "groq":
-            parts = [await self._groq(c, voice, groq_key) for c in chunks]
+            parts = [await self._groq(c, voice, groq_key, model_override=model_override) for c in chunks]
             return concat_wav(parts), "audio/wav", name
         if name == "cloudflare":
             if len(chunks) > 1:
-                parts = [await self._cloudflare(c, voice) for c in chunks]
-                return b"".join(p[0] for p in parts), parts[0][1], name  # mp3 frames concatenate cleanly
-            audio, mime = await self._cloudflare(chunks[0], voice)
+                parts = [await self._cloudflare(c, voice, model_override=model_override) for c in chunks]
+                return b"".join(p[0] for p in parts), parts[0][1], name
+            audio, mime = await self._cloudflare(chunks[0], voice, model_override=model_override)
             return audio, mime, name
+        if name == "google":
+            parts = [await self._google(c, voice, google_key or getattr(self.s, "google_api_key", ""), model_override=model_override) for c in chunks]
+            return concat_wav(parts), "audio/wav", name
+        if name == "nvidia":
+            audio = b"".join([await self._nvidia(c, voice, nvidia_key or getattr(self.s, "nvidia_api_key", ""), model_override=model_override) for c in chunks])
+            return audio, "audio/mpeg", name
         audio = b"".join([await self._openai(c, voice) for c in chunks])
         return audio, "audio/mpeg", name
 
@@ -223,34 +281,85 @@ class SpeechService:
         except httpx.HTTPError as exc:
             raise ProviderError(f"network error: {exc}") from exc
 
-    async def _groq(self, text: str, voice: str, key: str) -> bytes:
+    async def _groq(self, text: str, voice: str, key: str, *, model_override: str = "") -> bytes:
         voice = voice if voice in GROQ_VOICES else self.s.tts_groq_voice
         r = await self._post(GROQ_SPEECH_URL, headers={"Authorization": f"Bearer {key or self.s.groq_api_key}"},
-                             json={"model": self.s.tts_groq_model, "input": text, "voice": voice, "response_format": "wav"})
+                             json={"model": model_override or self.s.tts_groq_model, "input": text, "voice": voice, "response_format": "wav"})
         if r.status_code != 200:
             raise ProviderError(f"{r.status_code} {r.text[:160]}", sticky=_sticky(r.status_code, r.text))
         return r.content
 
-    async def _cloudflare(self, text: str, voice: str) -> Tuple[bytes, str]:
+    async def _cloudflare(self, text: str, voice: str, *, model_override: str = "") -> Tuple[bytes, str]:
         errors = []
+        cf_acct, cf_tok = self._cf_creds()
         voice = voice if voice in AURA_VOICES else self.s.tts_cf_voice
-        for model, payload in ((self.s.tts_cf_model, {"text": text, "speaker": voice, "encoding": "mp3"}),
-                               (self.s.cf_tts_model, {"prompt": text, "lang": "en"})):
+        candidates = ((model_override, {"text": text, "speaker": voice, "encoding": "mp3"}),) if model_override else (
+            (self.s.tts_cf_model, {"text": text, "speaker": voice, "encoding": "mp3"}),
+            (self.s.cf_tts_model, {"prompt": text, "lang": "en"}),
+        )
+        for model, payload in candidates:
             if not model:
                 continue
-            url = f"https://api.cloudflare.com/client/v4/accounts/{self.s.cf_account_id}/ai/run/{model.lstrip('/')}"
-            r = await self._post(url, json=payload, headers={"Authorization": f"Bearer {self.s.cf_api_token}"})
+            url = f"https://api.cloudflare.com/client/v4/accounts/{cf_acct}/ai/run/{model.lstrip('/')}"
+            r = await self._post(url, json=payload, headers={"Authorization": f"Bearer {cf_tok}"})
             ctype = r.headers.get("content-type", "")
             if r.status_code == 200 and not ctype.startswith("application/json") and r.content:
-                return r.content, ctype.split(";")[0] or "audio/mpeg"          # raw audio (Aura)
+                return r.content, ctype.split(";")[0] or "audio/mpeg"
             if r.status_code == 200:
-                audio = (r.json().get("result") or {}).get("audio")            # base64 audio (MeloTTS)
+                audio = (r.json().get("result") or {}).get("audio")
                 if audio:
                     return base64.b64decode(audio), "audio/mpeg"
             errors.append(f"{model}: {r.status_code} {r.text[:120]}")
             if _sticky(r.status_code, r.text):
                 raise ProviderError("; ".join(errors), sticky=True)
         raise ProviderError("; ".join(errors) or "no Cloudflare TTS model configured")
+
+    async def _google(self, text: str, voice: str, key: str, *, model_override: str = "") -> bytes:
+        model = model_override or "gemini-2.5-flash-preview-tts"
+        vname = voice if voice in GEMINI_TTS_VOICES else "Kore"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        r = await self._post(
+            url,
+            json={
+                "contents": [{"parts": [{"text": text}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": vname}}},
+                },
+            },
+        )
+        if r.status_code != 200:
+            raise ProviderError(f"{r.status_code} {r.text[:160]}", sticky=_sticky(r.status_code, r.text))
+        cands = r.json().get("candidates") or []
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        for p in parts:
+            inline = p.get("inlineData") if isinstance(p, dict) else None
+            if inline and inline.get("data"):
+                raw = base64.b64decode(inline["data"])
+                mime = str(inline.get("mimeType") or "")
+                if "wav" in mime:
+                    return raw
+                # Wrap raw 24kHz 16-bit mono PCM returned by Gemini TTS into WAV
+                out = io.BytesIO()
+                with wave.open(out, "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(24000)
+                    w.writeframes(raw)
+                return out.getvalue()
+        raise ProviderError("Google TTS returned no audio bytes")
+
+    async def _nvidia(self, text: str, voice: str, key: str, *, model_override: str = "") -> bytes:
+        if not model_override:
+            raise ProviderError("Select an NVIDIA TTS model in Settings -> Voice & Audio")
+        r = await self._post(
+            "https://integrate.api.nvidia.com/v1/audio/speech",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"model": model_override, "input": text, "voice": voice or "default", "response_format": "mp3"},
+        )
+        if r.status_code != 200:
+            raise ProviderError(f"{r.status_code} {r.text[:160]}", sticky=_sticky(r.status_code, r.text))
+        return r.content
 
     async def _openai(self, text: str, voice: str) -> bytes:
         voice = voice if voice in OPENAI_VOICES else self.s.tts_openai_voice

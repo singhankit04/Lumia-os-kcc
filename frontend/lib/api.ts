@@ -1,4 +1,15 @@
-import type { StreamEvent, User } from "./types";
+import type {
+  AudioSelectionDoc,
+  CredentialSource,
+  KeyProvider,
+  LLMModelDoc,
+  LLMProviderId,
+  LLMProviderStatusDoc,
+  LLMSelectionDoc,
+  StreamEvent,
+  User,
+  WhisperModelDoc,
+} from "./types";
 
 /** Backend origin. Cookies are host-based (not port-based), so localhost:3000 → localhost:8000 is same-site. */
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
@@ -119,16 +130,54 @@ export interface SessionDoc {
 }
 
 export const sessionsApi = {
-  create: (appId: string, projectId?: string | null) =>
+  create: (appId: string, projectId?: string | null, opts?: { provider?: string; model?: string }) =>
     api.post<{ session_id: string; app_id: string; project_id: string | null }>("/api/sessions", {
       app_id: appId,
       ...(projectId ? { project_id: projectId } : {}),
+      ...(opts?.provider ? { provider: opts.provider } : {}),
+      ...(opts?.model ? { model: opts.model } : {}),
     }),
   get: (id: string) => api.get<SessionDoc>(`/api/sessions/${id}`),
+  setModel: (id: string, provider: string, model: string) =>
+    api.patch<{ session_id: string; provider: string; model: string }>(`/api/sessions/${id}/model`, { provider, model }),
   remove: (id: string) => api.del<{ deleted: boolean }>(`/api/sessions/${id}`),
 };
 
+/* ── Dynamic LLM Catalog & Selection ──────────────────────────────────────── */
+
+export const llmApi = {
+  providers: () => api.get<{ providers: LLMProviderStatusDoc[] }>("/api/llm/providers"),
+  models: (params?: { provider?: LLMProviderId; availableOnly?: boolean; refresh?: boolean; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.provider && params.provider !== "auto") qs.set("provider", params.provider);
+    if (params?.availableOnly) qs.set("available_only", "true");
+    if (params?.refresh) qs.set("refresh", "true");
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return api.get<{ models: LLMModelDoc[]; count: number }>(`/api/llm/models${suffix}`);
+  },
+  discover: (body: { provider: KeyProvider; api_key?: string; account_id?: string }) =>
+    api.post<{ provider: KeyProvider; count: number; models: Array<{ endpoint_id: string; provider: KeyProvider; model_id: string; display_name: string }> }>(
+      "/api/llm/discover",
+      body,
+    ),
+  getSelection: () => api.get<LLMSelectionDoc>("/api/llm/selection"),
+  setSelection: (body: { provider: LLMProviderId; model: string; credential_source?: CredentialSource }) =>
+    api.put<LLMSelectionDoc>("/api/llm/selection", body),
+  status: () => api.get<{ providers: Record<string, unknown>; sync_logs: unknown[]; recent_traces: unknown[] }>("/api/llm/status"),
+};
+
 export const audioApi = {
+  whisperModels: () =>
+    api.get<{
+      stt_models: WhisperModelDoc[];
+      tts_models: WhisperModelDoc[];
+      models: WhisperModelDoc[];
+      selection: AudioSelectionDoc;
+      active_model: string;
+      configured: boolean;
+    }>("/api/audio/models"),
+  setSelection: (body: Partial<AudioSelectionDoc>) => api.put<AudioSelectionDoc>("/api/audio/selection", body),
   /** Natural speech for one sentence. Rejects when the backend has no working voice (callers fall back to the browser's). */
   async speak(text: string, voice: string | undefined, signal: AbortSignal): Promise<Blob> {
     const res = await raw("/api/audio/speak", {
@@ -150,12 +199,17 @@ export async function* streamMessage(
   sessionId: string,
   content: string,
   signal: AbortSignal,
-  opts: { voice?: boolean } = {},
+  opts: { voice?: boolean; provider?: string; model?: string } = {},
 ): AsyncGenerator<StreamEvent> {
   const res = await raw(`/api/sessions/${sessionId}/message`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-    body: JSON.stringify({ content, ...(opts.voice ? { voice: true } : {}) }),
+    body: JSON.stringify({
+      content,
+      ...(opts.voice ? { voice: true } : {}),
+      ...(opts.provider ? { provider: opts.provider } : {}),
+      ...(opts.model ? { model: opts.model } : {}),
+    }),
     signal,
   });
   if (!res.ok || !res.body) {

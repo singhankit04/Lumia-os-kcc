@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSoc
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
+from config import is_origin_allowed
 from runtime.context import RuntimeContext
 from runtime.data import new_id
 
@@ -119,7 +120,7 @@ async def ws_user(websocket: WebSocket) -> Optional[dict]:
     Returns None (after closing the socket) when rejected."""
     ctx: RuntimeContext = websocket.app.state.ctx
     origin = websocket.headers.get("origin")
-    if origin and origin not in ctx.settings.cors_origins:
+    if not is_origin_allowed(ctx.settings, origin):
         await websocket.close(code=4403)
         return None
     token = websocket.cookies.get("access_token") or websocket.query_params.get("token")
@@ -137,13 +138,26 @@ def public_user(user: dict) -> dict:
 
 # ── cookies / token issuing ──────────────────────────────────────────────────
 
+def _cookie_flags(s: Any) -> dict:
+    samesite = (getattr(s, "cookie_samesite", "lax") or "lax").lower()
+    # Browsers reject SameSite=None cookies unless Secure=True.
+    secure = True if samesite == "none" else bool(getattr(s, "cookie_secure", False))
+    return {"httponly": True, "secure": secure, "samesite": samesite}
+
+
+def _clear_session_cookies(resp: Response, s: Any) -> None:
+    flags = _cookie_flags(s)
+    resp.delete_cookie("access_token", path="/", secure=flags["secure"], samesite=flags["samesite"])
+    resp.delete_cookie("refresh_token", path="/api/auth", secure=flags["secure"], samesite=flags["samesite"])
+
+
 async def _issue_session(ctx: RuntimeContext, resp: Response, user_id: str, family: Optional[str] = None) -> None:
     s = ctx.settings
     raw = secrets.token_urlsafe(48)
     await ctx.db.refresh_tokens.insert_one({
         "_id": new_id(), "user_id": user_id, "token_hash": _hash_token(raw), "family": family or new_id(),
         "revoked": False, "expires_at": datetime.now(timezone.utc) + timedelta(days=s.refresh_ttl_days)})
-    common = dict(httponly=True, secure=s.cookie_secure, samesite="lax")
+    common = _cookie_flags(s)
     resp.set_cookie("access_token", create_access_token(s, user_id), max_age=s.access_ttl_min * 60,
                     path="/", **common)
     # Refresh cookie is only ever sent to the auth routes.
@@ -228,8 +242,7 @@ async def logout(request: Request, resp: Response, ctx: RuntimeContext = Depends
     raw = request.cookies.get("refresh_token")
     if raw:
         await ctx.db.refresh_tokens.update_one({"token_hash": _hash_token(raw)}, {"$set": {"revoked": True}})
-    resp.delete_cookie("access_token", path="/")
-    resp.delete_cookie("refresh_token", path="/api/auth")
+    _clear_session_cookies(resp, ctx.settings)
     return {"ok": True}
 
 
@@ -289,6 +302,5 @@ async def patch_me(body: MePatch, user: dict = Depends(current_user), ctx: Runti
 @router.post("/logout-all")
 async def logout_all(resp: Response, user: dict = Depends(current_user), ctx: RuntimeContext = Depends(get_ctx)):
     await ctx.db.refresh_tokens.update_many({"user_id": user["_id"]}, {"$set": {"revoked": True}})
-    resp.delete_cookie("access_token", path="/")
-    resp.delete_cookie("refresh_token", path="/api/auth")
+    _clear_session_cookies(resp, ctx.settings)
     return {"ok": True}

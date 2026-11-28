@@ -7,6 +7,7 @@ import "lenis/dist/lenis.css"
 import { Navbar } from "./components/navbar"
 import HeroSection from "./components/hero"
 import { ApplicationSection } from "./components/application"
+import { ShowcaseSection } from "./components/showcase"
 import { Connectors } from "./components/connectors"
 import { PushpinTearFooter } from "./components/footer"
 
@@ -49,6 +50,9 @@ export default function LandingPage() {
 
       {/* ── APPLICATIONS SHOWCASE (Coin Rack Selector) ─────────────────── */}
       <ApplicationSection />
+
+      {/* ── CREATION SHOWCASE (What You Can Make With Lumia) ───────────── */}
+      <ShowcaseSection />
 
       {/* ── ARCHITECTURE & ECOSYSTEM BRIDGE (Connectors) ───────────────── */}
       <div id="architecture" className="relative z-20 bg-[#000000]">

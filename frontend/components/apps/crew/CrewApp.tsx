@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import AgentChat from "@/components/chat/AgentChat";
 import { Composer } from "@/components/chat/Composer";
 import { Markdown } from "@/components/chat/Markdown";
+import ModelPicker from "@/components/chat/ModelPicker";
 import { AppIcon } from "@/components/ui";
 import { useAgentSession } from "@/hooks/useAgentSession";
 import { useOS } from "@/hooks/useOS";
@@ -146,6 +147,7 @@ export default function CrewApp() {
             </span>
           )}
         </span>
+        <ModelPicker sessionId={s.sessionId} compact />
         {!empty && (
           <>
             <ToolButton label={log ? "Hide transcript" : "Show transcript"} pressed={log} onClick={() => setLog((l) => !l)}>

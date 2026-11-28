@@ -122,7 +122,8 @@ class AgentRunner:
                 )
 
                 # b. Build messages from session
-                profile = profile_for(app_def.model or self.model or getattr(self.llm_provider, "default_model", ""))
+                active_model = app_def.model or self.model or session.meta.get("model") or getattr(self.llm_provider, "default_model", "")
+                profile = profile_for(active_model)
                 messages = session.derive_messages(max_chars=profile.history_chars)
 
                 # c. Build system prompt
@@ -155,7 +156,7 @@ class AgentRunner:
                 accumulated_text = ""
                 accumulated_tool_calls: list[dict] = []
 
-                model = app_def.model or self.model or None
+                model = app_def.model or self.model or session.meta.get("model") or None
 
                 async for chunk in self.llm_provider.stream(messages, system, tools or None, model):
                     if chunk.type == "text_delta" and chunk.text:

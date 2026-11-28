@@ -50,6 +50,8 @@ export interface Prefs {
   ttsVoice?: string;
   /** Push-to-talk shortcut, e.g. "Alt+Space". */
   voiceShortcut?: string;
+  /** Prefer Groq Whisper (/api/audio/transcribe) for push-to-talk even when SpeechRecognition exists. */
+  voiceUseWhisper?: boolean;
 }
 
 export interface WindowState {
@@ -171,4 +173,80 @@ export interface AgentSessionState {
   step: number;
   /** Latest human-readable activity, for the Control Center. */
   activity: string;
+}
+
+/* ── LLM Providers & Dynamic Catalog ──────────────────────────────────────── */
+
+export type KeyProvider = "groq" | "google" | "cloudflare" | "nvidia";
+export type LLMProviderId = "auto" | KeyProvider;
+export type CredentialSource = "auto" | "user" | "lumia";
+
+export interface LLMModelCapabilities {
+  supports_chat: boolean;
+  supports_streaming: boolean;
+  supports_tools: boolean;
+  supports_structured_output: boolean;
+  supports_vision: boolean;
+  supports_reasoning: boolean;
+  context_window: number;
+  max_output_tokens: number;
+}
+
+export interface LLMModelDoc {
+  endpoint_id: string;
+  provider: KeyProvider;
+  model_id: string;
+  logical_model_id: string;
+  display_name: string;
+  capabilities: LLMModelCapabilities;
+  intelligence_score: number;
+  speed_score: number;
+  status: string;
+  available: boolean;
+  user_has_key: boolean;
+  lumia_has_key: boolean;
+  credential_source: "user" | "lumia" | "requires_key";
+}
+
+export interface LLMProviderStatusDoc {
+  provider: KeyProvider;
+  display_name: string;
+  description: string;
+  auth_strategy: "api_key" | "cloudflare_token";
+  requires_key_for_discovery: boolean;
+  user_configured: boolean;
+  user_key_count: number;
+  lumia_available: boolean;
+  available: boolean;
+  server_pool: {
+    total_keys: number;
+    hot_keys: number;
+    cooling_keys: number;
+    dead_keys: number;
+  };
+}
+
+export interface LLMSelectionDoc {
+  provider: LLMProviderId;
+  model: string;
+  credential_source: CredentialSource;
+}
+
+export interface WhisperModelDoc {
+  id: string;
+  provider?: KeyProvider;
+  kind?: "stt" | "tts";
+  display_name?: string;
+  owned_by: string;
+  context_window: number;
+  available?: boolean;
+  user_has_key?: boolean;
+  lumia_has_key?: boolean;
+}
+
+export interface AudioSelectionDoc {
+  stt_provider: LLMProviderId;
+  stt_model: string;
+  tts_provider: LLMProviderId | "openai";
+  tts_model: string;
 }

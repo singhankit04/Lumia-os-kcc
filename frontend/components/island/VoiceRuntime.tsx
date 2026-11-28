@@ -44,14 +44,23 @@ export default function VoiceRuntime() {
 
   const { hydrated, prefs } = os.state;
   const { setPref } = os;
-  const { voiceEnabled, voiceWake, voiceReplies, voiceLang, voiceName, ttsVoice, voiceShortcut } = prefs;
+  const { voiceEnabled, voiceWake, voiceReplies, voiceLang, voiceName, ttsVoice, voiceShortcut, voiceUseWhisper } = prefs;
   useEffect(() => {
     if (!hydrated) return;
     voiceConfigure(
-      { enabled: voiceEnabled, wake: voiceWake, replies: voiceReplies, lang: voiceLang, voiceName, ttsVoice, shortcut: voiceShortcut || "Alt+Space" },
+      {
+        enabled: voiceEnabled,
+        wake: voiceWake,
+        replies: voiceReplies,
+        lang: voiceLang,
+        voiceName,
+        ttsVoice,
+        shortcut: voiceShortcut || "Alt+Space",
+        useWhisper: !!voiceUseWhisper,
+      },
       setPref,
     );
-  }, [hydrated, voiceEnabled, voiceWake, voiceReplies, voiceLang, voiceName, ttsVoice, voiceShortcut, setPref]);
+  }, [hydrated, voiceEnabled, voiceWake, voiceReplies, voiceLang, voiceName, ttsVoice, voiceShortcut, voiceUseWhisper, setPref]);
 
   return null;
 }

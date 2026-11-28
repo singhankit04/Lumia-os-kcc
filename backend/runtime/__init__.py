@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from .events import SessionEvent
 from .session import Session, SessionStore
-from .llm import LLMProvider, CloudflareAdapter, StreamChunk
+from llm.client_factory import LLMProvider, LumiaLLMBridge, StreamChunk
 from .tools import ToolDefinition, ToolRegistry, execute_tool_batch
 from .prompt import PromptSection, PromptAssembler
 from .registry import AppDefinition, AppRegistry
@@ -14,7 +14,7 @@ __all__ = [
     "Session",
     "SessionStore",
     "LLMProvider",
-    "CloudflareAdapter",
+    "LumiaLLMBridge",
     "StreamChunk",
     "ToolDefinition",
     "ToolRegistry",

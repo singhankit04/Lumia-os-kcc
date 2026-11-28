@@ -1,12 +1,13 @@
 "use client";
 
 import clsx from "clsx";
-import { Cpu, Droplets, Info, LoaderCircle, LogOut, Palette, User as UserIcon, type LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Cpu, Droplets, Info, LoaderCircle, LogOut, Palette, RefreshCw, User as UserIcon, type LucideIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAuth } from "@/hooks/useAuth";
+import { useLLMCatalog } from "@/hooks/useLLMCatalog";
 import { useOS } from "@/hooks/useOS";
-import { api } from "@/lib/api";
-import type { ThemePref, WallpaperPref } from "@/lib/types";
+import { api, audioApi } from "@/lib/api";
+import type { AudioSelectionDoc, CredentialSource, KeyProvider, LLMProviderId, ThemePref, WallpaperPref, WhisperModelDoc } from "@/lib/types";
 import KeysForm from "../../keys/KeysForm";
 import { PillSlider } from "../../ui";
 import { ErrorRow, Skeleton } from "./shared";
@@ -178,18 +179,56 @@ function AppearanceTab() {
 
 /* ── Models ───────────────────────────────────────────────────────────────── */
 
+interface ProviderSettingsBlock {
+  api_key_preview?: string;
+  api_token_preview?: string;
+  pool_previews?: string[];
+  key_count?: number;
+  is_key_set?: boolean;
+  is_token_set?: boolean;
+  account_id?: string;
+  model?: string;
+  chat_model?: string;
+  whisper_model?: string;
+}
+
 interface SettingsDoc {
   llm_provider: string;
-  cloudflare: { account_id: string; api_token_preview: string; is_token_set: boolean; model: string };
-  groq: { api_key_preview: string; is_key_set: boolean; whisper_model: string; chat_model: string };
-  openai: { api_key_preview: string; is_key_set: boolean; base_url: string; model: string };
+  cloudflare: ProviderSettingsBlock;
+  groq: ProviderSettingsBlock;
+  google: ProviderSettingsBlock;
+  nvidia: ProviderSettingsBlock;
 }
-type Edits = Partial<Record<"llm_provider" | "cf_account_id" | "cf_api_token" | "cf_model" | "groq_api_key" | "groq_chat_model" | "groq_whisper_model" | "openai_api_key" | "openai_base_url" | "openai_model", string>>;
+
+type Edits = Partial<
+  Record<
+    | "llm_provider"
+    | "cf_account_id"
+    | "cf_api_token"
+    | "cf_model"
+    | "groq_api_key"
+    | "groq_chat_model"
+    | "groq_whisper_model"
+    | "google_api_key"
+    | "google_model"
+    | "nvidia_api_key"
+    | "nvidia_model",
+    string
+  >
+>;
 interface TestResult {
   success: boolean;
   message: string;
   latency_ms?: number;
+  discovered_models?: number;
 }
+
+const PROVIDER_NAMES: Record<KeyProvider, string> = {
+  groq: "Groq",
+  google: "Google Gemini",
+  cloudflare: "Cloudflare",
+  nvidia: "NVIDIA NIM",
+};
 
 function Field({ label, value, placeholder, secret, disabled, onChange }: { label: string; value: string; placeholder?: string; secret?: boolean; disabled: boolean; onChange: (v: string) => void }) {
   return (
@@ -208,14 +247,522 @@ function Field({ label, value, placeholder, secret, disabled, onChange }: { labe
   );
 }
 
+function ModelSelect({
+  label,
+  provider,
+  value,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  provider: KeyProvider;
+  value: string;
+  disabled: boolean;
+  onChange: (v: string) => void;
+}) {
+  const { models } = useLLMCatalog();
+  const options = useMemo(() => models.filter((m) => m.provider === provider), [models, provider]);
+  return (
+    <label className="block">
+      <span className="mb-1 block px-1 text-[12px] font-semibold text-fg-2">{label}</span>
+      <select
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        className="control h-10 w-full rounded-[12px] px-3 text-[13.5px] outline-none disabled:opacity-70"
+      >
+        <option value="">Auto (dynamic catalog best match)</option>
+        {options.map((m) => (
+          <option key={m.endpoint_id} value={m.model_id}>
+            {m.display_name.replace(/^[^—]+—\s*/, "")} ({m.model_id})
+          </option>
+        ))}
+        {value && !options.some((m) => m.model_id === value) && <option value={value}>{value}</option>}
+      </select>
+    </label>
+  );
+}
+
+function UserModelSelectionSection() {
+  const { models, providers, selection, refreshing, refresh, select } = useLLMCatalog();
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const selectedProvider = selection.provider;
+  const cred = selection.credential_source;
+
+  const isModelAllowedByCred = useCallback(
+    (m: (typeof models)[number], src: CredentialSource) =>
+      src === "lumia" ? m.lumia_has_key : src === "user" ? m.user_has_key : m.available,
+    [],
+  );
+
+  const isProviderAllowedByCred = useCallback(
+    (p: (typeof providers)[number], src: CredentialSource) =>
+      src === "lumia" ? p.lumia_available : src === "user" ? p.user_configured : p.available,
+    [],
+  );
+
+  const filteredModels = useMemo(
+    () =>
+      models.filter(
+        (m) => isModelAllowedByCred(m, cred) && (selectedProvider === "auto" || m.provider === selectedProvider),
+      ),
+    [models, cred, selectedProvider, isModelAllowedByCred],
+  );
+
+  const activeModelDoc = useMemo(
+    () =>
+      selection.model !== "auto"
+        ? models.find(
+            (m) => m.model_id === selection.model && (selection.provider === "auto" || m.provider === selection.provider),
+          )
+        : null,
+    [models, selection],
+  );
+
+  const applySelection = async (provider: LLMProviderId, model: string, credentialSource: CredentialSource) => {
+    setSaving(true);
+    setNotice(null);
+    try {
+      await select(provider, model, credentialSource);
+      setNotice("Active model updated.");
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Could not update selection");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const switchCredentialSource = (src: CredentialSource) => {
+    let nextProv = selection.provider;
+    let nextModel = selection.model;
+    if (nextProv !== "auto") {
+      const pDoc = providers.find((p) => p.provider === nextProv);
+      if (pDoc && !isProviderAllowedByCred(pDoc, src)) {
+        nextProv = "auto";
+        nextModel = "auto";
+      }
+    }
+    if (nextModel !== "auto") {
+      const stillValid = models.some(
+        (m) =>
+          m.model_id === nextModel &&
+          (nextProv === "auto" || m.provider === nextProv) &&
+          isModelAllowedByCred(m, src),
+      );
+      if (!stillValid) nextModel = "auto";
+    }
+    void applySelection(nextProv, nextModel, src);
+  };
+
+  return (
+    <Section
+      title="Select Lumia model"
+      hint="Choose any dynamically discovered model from Lumia's rotated pools or your own API key(s)."
+    >
+      <div className="grid max-w-[580px] gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {providers.map((p) => {
+            const count = models.filter((m) => m.provider === p.provider && m.available).length;
+            const statusText = p.user_configured && p.lumia_available
+              ? `Your key (${p.user_key_count}) + Lumia (${p.server_pool.hot_keys}/${p.server_pool.total_keys})`
+              : p.user_configured
+                ? `Your key (${p.user_key_count})`
+                : p.lumia_available
+                  ? `Lumia (${p.server_pool.hot_keys}/${p.server_pool.total_keys} hot)`
+                  : "Add key below";
+            return (
+              <div
+                key={p.provider}
+                className={clsx(
+                  "rounded-[12px] bg-[var(--glass-control)] px-2.5 py-1.5 text-[11.5px]",
+                  !p.available && "opacity-65",
+                )}
+              >
+                <div className="font-semibold">
+                  {PROVIDER_NAMES[p.provider]} {count > 0 ? `· ${count}` : ""}
+                </div>
+                <div className="text-[11px] text-fg-2">{statusText}</div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div role="radiogroup" aria-label="Credential source" className="control inline-flex rounded-full p-0.5">
+            {(
+              [
+                ["auto", "Auto"],
+                ["lumia", "Lumia pool"],
+                ["user", "My key(s)"],
+              ] as [CredentialSource, string][]
+            ).map(([src, lbl]) => (
+              <button
+                key={src}
+                role="radio"
+                aria-checked={cred === src}
+                onClick={() => switchCredentialSource(src)}
+                disabled={saving}
+                className={clsx(
+                  "rounded-full px-3 py-1 text-[12px] font-medium",
+                  cred === src && "bg-[var(--glass-selected)]",
+                )}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => void refresh(true)}
+            disabled={refreshing}
+            className="control flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium"
+          >
+            <RefreshCw size={12} className={clsx(refreshing && "animate-spin")} /> Refresh catalog
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 max-[520px]:grid-cols-1">
+          <label className="block">
+            <span className="mb-1 block px-1 text-[12px] font-semibold text-fg-2">Provider</span>
+            <select
+              value={selection.provider}
+              disabled={saving}
+              onChange={(e) => {
+                const nextProv = e.target.value as LLMProviderId;
+                void applySelection(nextProv, "auto", cred);
+              }}
+              className="control h-10 w-full rounded-[12px] px-3 text-[13.5px] outline-none"
+            >
+              <option value="auto">Auto (Smart Routing)</option>
+              {providers.map((p) => {
+                const allowed = isProviderAllowedByCred(p, cred);
+                const tag = p.user_configured && p.lumia_available
+                  ? " (Your key + Lumia)"
+                  : p.user_configured
+                    ? " (Your key)"
+                    : p.lumia_available
+                      ? " (Lumia pool)"
+                      : " (No key)";
+                return (
+                  <option key={p.provider} value={p.provider} disabled={!allowed}>
+                    {PROVIDER_NAMES[p.provider]}
+                    {tag}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block px-1 text-[12px] font-semibold text-fg-2">Model</span>
+            <select
+              value={selection.model}
+              disabled={saving}
+              onChange={(e) => {
+                const val = e.target.value;
+                const matched = filteredModels.find((m) => m.model_id === val) ?? models.find((m) => m.model_id === val);
+                const nextProv = matched ? matched.provider : selection.provider;
+                void applySelection(nextProv, val, cred);
+              }}
+              className="control h-10 w-full rounded-[12px] px-3 text-[13.5px] outline-none"
+            >
+              <option value="auto">
+                Auto ({filteredModels.length > 0 ? `${filteredModels.length} ready` : "Best discovered match"})
+              </option>
+              {filteredModels.map((m) => (
+                <option key={m.endpoint_id} value={m.model_id}>
+                  {PROVIDER_NAMES[m.provider]} · {m.display_name.replace(/^[^—]+—\s*/, "")}
+                </option>
+              ))}
+              {selection.model !== "auto" && !filteredModels.some((m) => m.model_id === selection.model) && (
+                <option value={selection.model}>{selection.model}</option>
+              )}
+            </select>
+          </label>
+        </div>
+
+        {activeModelDoc && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-fg-2">
+            <span className="rounded-full bg-[var(--glass-control)] px-2.5 py-0.5 font-medium text-fg">
+              {activeModelDoc.user_has_key && cred !== "lumia" ? "Using your key" : "Using Lumia pool"}
+            </span>
+            {activeModelDoc.capabilities?.supports_tools && (
+              <span className="rounded-full bg-[var(--glass-control)] px-2 py-0.5">Tool calling</span>
+            )}
+            {activeModelDoc.capabilities?.supports_vision && (
+              <span className="rounded-full bg-[var(--glass-control)] px-2 py-0.5">Vision</span>
+            )}
+            {activeModelDoc.capabilities?.supports_reasoning && (
+              <span className="rounded-full bg-[var(--glass-control)] px-2 py-0.5">Reasoning</span>
+            )}
+            {activeModelDoc.capabilities?.context_window && (
+              <span className="rounded-full bg-[var(--glass-control)] px-2 py-0.5">
+                {Math.round(activeModelDoc.capabilities.context_window / 1000)}k ctx
+              </span>
+            )}
+          </div>
+        )}
+
+        {notice && <p className="text-[12px] text-ok">{notice}</p>}
+      </div>
+    </Section>
+  );
+}
+
+function WhisperVoiceSection() {
+  const { state, setPref } = useOS();
+  const { providers } = useLLMCatalog();
+  const [sttModels, setSttModels] = useState<WhisperModelDoc[]>([]);
+  const [ttsModels, setTtsModels] = useState<WhisperModelDoc[]>([]);
+  const [audioSel, setAudioSel] = useState<AudioSelectionDoc>({
+    stt_provider: "auto",
+    stt_model: "auto",
+    tts_provider: "auto",
+    tts_model: "auto",
+  });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadAudio = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await audioApi.whisperModels();
+      setSttModels(res.stt_models ?? res.models ?? []);
+      setTtsModels(res.tts_models ?? []);
+      if (res.selection) setAudioSel(res.selection);
+    } catch {
+      /* ignore if unauthenticated */
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    audioApi
+      .whisperModels()
+      .then((res) => {
+        if (!live) return;
+        setSttModels(res.stt_models ?? res.models ?? []);
+        setTtsModels(res.tts_models ?? []);
+        if (res.selection) setAudioSel(res.selection);
+      })
+      .catch(() => {
+        /* ignore if unauthenticated */
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [providers]);
+
+  const filteredStt = useMemo(
+    () =>
+      sttModels.filter(
+        (m) => audioSel.stt_provider === "auto" || m.provider === audioSel.stt_provider,
+      ),
+    [sttModels, audioSel.stt_provider],
+  );
+
+  const filteredTts = useMemo(
+    () =>
+      ttsModels.filter(
+        (m) => audioSel.tts_provider === "auto" || m.provider === audioSel.tts_provider,
+      ),
+    [ttsModels, audioSel.tts_provider],
+  );
+
+  const updateAudioSel = async (patch: Partial<AudioSelectionDoc>) => {
+    const next = { ...audioSel, ...patch };
+    setAudioSel(next);
+    setSaving(true);
+    setNotice(null);
+    try {
+      const saved = await audioApi.setSelection(patch);
+      setAudioSel(saved);
+      setNotice("Audio & voice model settings updated.");
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "Could not update audio selection");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const formatAudioLabel = (m: WhisperModelDoc) => {
+    const pName = m.provider ? PROVIDER_NAMES[m.provider] : "Groq";
+    const clean = (m.display_name ?? m.id).replace(/^[^—]+—\s*/, "");
+    const tag = m.user_has_key ? " · Your key" : m.lumia_has_key ? " · Lumia" : " · Key needed";
+    return `${pName} · ${clean}${tag}`;
+  };
+
+  return (
+    <Section
+      title="Voice commands, Whisper & TTS"
+      hint="Choose any dynamically discovered Speech-to-Text (Whisper/ASR/Gemini/NIM) or Text-to-Speech model across Groq, Google Gemini, Cloudflare, and NVIDIA NIM."
+    >
+      <div className="grid max-w-[580px] gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[12px] text-fg-2">
+            {sttModels.filter((m) => m.available).length} STT · {ttsModels.filter((m) => m.available).length} TTS models ready
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadAudio()}
+            disabled={loading}
+            className="control flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium"
+          >
+            <RefreshCw size={12} className={clsx(loading && "animate-spin")} /> Refresh audio models
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 max-[520px]:grid-cols-1">
+          <label className="block">
+            <span className="mb-1 block px-1 text-[12px] font-semibold text-fg-2">Speech-to-Text provider</span>
+            <select
+              value={audioSel.stt_provider}
+              disabled={saving}
+              onChange={(e) =>
+                void updateAudioSel({ stt_provider: e.target.value as LLMProviderId, stt_model: "auto" })
+              }
+              className="control h-10 w-full rounded-[12px] px-3 text-[13.5px] outline-none"
+            >
+              <option value="auto">Auto (Groq / Cloudflare / Google / NVIDIA)</option>
+              {(["groq", "google", "cloudflare", "nvidia"] as KeyProvider[]).map((pid) => {
+                const count = sttModels.filter((m) => m.provider === pid).length;
+                const pDoc = providers.find((p) => p.provider === pid);
+                const tag = pDoc?.user_configured ? " (Your key)" : pDoc?.lumia_available ? " (Lumia)" : " (No key)";
+                return (
+                  <option key={pid} value={pid}>
+                    {PROVIDER_NAMES[pid]} {count > 0 ? `· ${count}` : ""}
+                    {tag}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block px-1 text-[12px] font-semibold text-fg-2">STT / Whisper model</span>
+            <select
+              value={audioSel.stt_model}
+              disabled={saving}
+              onChange={(e) => {
+                const val = e.target.value;
+                const match = filteredStt.find((m) => m.id === val) ?? sttModels.find((m) => m.id === val);
+                void updateAudioSel({
+                  stt_provider: match?.provider ?? audioSel.stt_provider,
+                  stt_model: val,
+                });
+              }}
+              className="control h-10 w-full rounded-[12px] px-3 text-[13.5px] outline-none"
+            >
+              <option value="auto">
+                Auto ({filteredStt.filter((m) => m.available).length} ready)
+              </option>
+              {filteredStt.map((m) => (
+                <option key={`${m.provider ?? "groq"}::${m.id}`} value={m.id} disabled={m.available === false}>
+                  {formatAudioLabel(m)}
+                </option>
+              ))}
+              {audioSel.stt_model !== "auto" && !filteredStt.some((m) => m.id === audioSel.stt_model) && (
+                <option value={audioSel.stt_model}>{audioSel.stt_model}</option>
+              )}
+            </select>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 max-[520px]:grid-cols-1">
+          <label className="block">
+            <span className="mb-1 block px-1 text-[12px] font-semibold text-fg-2">Text-to-Speech provider</span>
+            <select
+              value={audioSel.tts_provider}
+              disabled={saving}
+              onChange={(e) =>
+                void updateAudioSel({
+                  tts_provider: e.target.value as AudioSelectionDoc["tts_provider"],
+                  tts_model: "auto",
+                })
+              }
+              className="control h-10 w-full rounded-[12px] px-3 text-[13.5px] outline-none"
+            >
+              <option value="auto">Auto (Server TTS chain)</option>
+              {(["groq", "google", "cloudflare", "nvidia"] as KeyProvider[]).map((pid) => {
+                const count = ttsModels.filter((m) => m.provider === pid).length;
+                const pDoc = providers.find((p) => p.provider === pid);
+                const tag = pDoc?.user_configured ? " (Your key)" : pDoc?.lumia_available ? " (Lumia)" : " (No key)";
+                return (
+                  <option key={pid} value={pid}>
+                    {PROVIDER_NAMES[pid]} {count > 0 ? `· ${count}` : ""}
+                    {tag}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block px-1 text-[12px] font-semibold text-fg-2">TTS voice model</span>
+            <select
+              value={audioSel.tts_model}
+              disabled={saving}
+              onChange={(e) => {
+                const val = e.target.value;
+                const match = filteredTts.find((m) => m.id === val) ?? ttsModels.find((m) => m.id === val);
+                void updateAudioSel({
+                  tts_provider: match?.provider ?? audioSel.tts_provider,
+                  tts_model: val,
+                });
+              }}
+              className="control h-10 w-full rounded-[12px] px-3 text-[13.5px] outline-none"
+            >
+              <option value="auto">
+                Auto ({filteredTts.filter((m) => m.available).length} ready)
+              </option>
+              {filteredTts.map((m) => (
+                <option key={`${m.provider ?? "groq"}::tts::${m.id}`} value={m.id} disabled={m.available === false}>
+                  {formatAudioLabel(m)}
+                </option>
+              ))}
+              {audioSel.tts_model !== "auto" && !filteredTts.some((m) => m.id === audioSel.tts_model) && (
+                <option value={audioSel.tts_model}>{audioSel.tts_model}</option>
+              )}
+            </select>
+          </label>
+        </div>
+
+        <Toggle
+          label="Use Lumia STT (Whisper / Gemini / Cloudflare / NIM) for push-to-talk"
+          hint={`Press ${state.prefs.voiceShortcut || "Alt+Space"} or the Island mic to transcribe via your selected STT provider instead of browser speech.`}
+          on={!!state.prefs.voiceUseWhisper}
+          onChange={(v) => setPref({ voiceUseWhisper: v })}
+        />
+        <Toggle
+          label="Always-listening wake word"
+          hint="Listen for “OK Lumia” in supported browsers (Chrome / Edge)."
+          on={state.prefs.voiceEnabled && state.prefs.voiceWake}
+          onChange={(v) => setPref({ voiceEnabled: v, voiceWake: v })}
+        />
+        {notice && <p className="text-[12px] text-ok">{notice}</p>}
+      </div>
+    </Section>
+  );
+}
+
 function ServerDefaultSection() {
   const admin = true;
+  const { providers, refresh } = useLLMCatalog();
   const [doc, setDoc] = useState<SettingsDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [edits, setEdits] = useState<Edits>({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, TestResult | "running">>({});
+  const [whisperModels, setWhisperModels] = useState<WhisperModelDoc[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -227,6 +774,7 @@ function ServerDefaultSection() {
   }, []);
   useEffect(() => {
     void load();
+    audioApi.whisperModels().then((r) => setWhisperModels(r.models)).catch(() => {});
   }, [load]);
 
   const set = (k: keyof Edits) => (v: string) => setEdits((e) => ({ ...e, [k]: v }));
@@ -238,8 +786,9 @@ function ServerDefaultSection() {
     try {
       await api.post("/api/settings", edits);
       setEdits({});
-      setSaved("Saved. The runtime now uses these settings.");
+      setSaved("Saved. Server pools & model catalog reloaded.");
       await load();
+      await refresh(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save");
     } finally {
@@ -252,6 +801,7 @@ function ServerDefaultSection() {
     try {
       const r = await api.post<TestResult>("/api/settings/test", body);
       setTests((t) => ({ ...t, [id]: r }));
+      if (r.success) void refresh(false);
     } catch (e) {
       setTests((t) => ({ ...t, [id]: { success: false, message: e instanceof Error ? e.message : "Test failed" } }));
     }
@@ -260,7 +810,7 @@ function ServerDefaultSection() {
   const testButton = (id: string, body: Record<string, string | undefined>) => {
     const r = tests[id];
     return (
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button onClick={() => void test(id, body)} disabled={!admin || r === "running"} className="control flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium">
           {r === "running" && <LoaderCircle size={13} className="animate-spin" />} Test connection
         </button>
@@ -268,10 +818,17 @@ function ServerDefaultSection() {
           <span role="status" className={clsx("text-[12.5px]", r.success ? "text-ok" : "text-danger")}>
             {r.message}
             {r.latency_ms ? ` · ${r.latency_ms} ms` : ""}
+            {r.discovered_models ? ` · ${r.discovered_models} models` : ""}
           </span>
         )}
       </div>
     );
+  };
+
+  const poolBadge = (pid: KeyProvider) => {
+    const info = providers.find((p) => p.provider === pid)?.server_pool;
+    if (!info) return undefined;
+    return `Pool: ${info.hot_keys} hot / ${info.cooling_keys} cooling / ${info.dead_keys} dead (${info.total_keys} total)`;
   };
 
   if (error && !doc) return <ErrorRow message={error} onRetry={() => void load()} />;
@@ -280,15 +837,10 @@ function ServerDefaultSection() {
 
   return (
     <>
-      {!admin && (
-        <div role="note" className="mb-5 rounded-[14px] bg-[var(--glass-control)] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-fg-2">
-          Only the administrator can change model settings (the server answers 403 otherwise), so these are read-only for you. Keys are always shown masked.
-        </div>
-      )}
       {error && <ErrorRow message={error} />}
-      <Section title="Active provider" hint="The model service every Lumia agent talks to.">
-        <div role="radiogroup" aria-label="Provider" className="control inline-flex rounded-full p-0.5">
-          {(["cloudflare", "groq", "openai"] as const).map((p) => (
+      <Section title="Active server routing" hint="Default routing mode when users select Lumia's server pool.">
+        <div role="radiogroup" aria-label="Provider" className="control inline-flex flex-wrap rounded-full p-0.5">
+          {(["auto", "groq", "google", "cloudflare", "nvidia"] as const).map((p) => (
             <button
               key={p}
               role="radio"
@@ -296,38 +848,66 @@ function ServerDefaultSection() {
               data-selected={provider === p}
               disabled={!admin}
               onClick={() => set("llm_provider")(p)}
-              className={clsx("rounded-full px-4 py-1.5 text-[13px] font-medium capitalize", provider === p && "bg-[var(--glass-selected)]")}
+              className={clsx("rounded-full px-3.5 py-1.5 text-[13px] font-medium", provider === p && "bg-[var(--glass-selected)]")}
             >
-              {p === "openai" ? "OpenAI-compatible" : p}
+              {p === "auto" ? "Auto" : PROVIDER_NAMES[p]}
             </button>
           ))}
         </div>
       </Section>
 
-      <Section title="Cloudflare Workers AI">
+      <Section title="Groq" hint={poolBadge("groq") ?? "Fast LPU chat models and Whisper transcription. Comma-separate multiple keys for rotation."}>
         <div className="grid max-w-[480px] gap-3">
-          <Field label="Account ID" disabled={!admin} value={edits.cf_account_id ?? doc.cloudflare.account_id} onChange={set("cf_account_id")} />
-          <Field label="API token" secret disabled={!admin} value={edits.cf_api_token ?? ""} placeholder={doc.cloudflare.is_token_set ? doc.cloudflare.api_token_preview : "Not set"} onChange={set("cf_api_token")} />
-          <Field label="Model" disabled={!admin} value={edits.cf_model ?? doc.cloudflare.model} onChange={set("cf_model")} />
+          <Field label="API key(s)" secret disabled={!admin} value={edits.groq_api_key ?? ""} placeholder={doc.groq?.is_key_set ? `${doc.groq.api_key_preview} (${doc.groq.key_count ?? 1} keys)` : "Not set"} onChange={set("groq_api_key")} />
+          <ModelSelect label="Default chat model" provider="groq" disabled={!admin} value={edits.groq_chat_model ?? doc.groq?.chat_model ?? ""} onChange={set("groq_chat_model")} />
+          <label className="block">
+            <span className="mb-1 block px-1 text-[12px] font-semibold text-fg-2">Whisper model</span>
+            <select
+              value={edits.groq_whisper_model ?? doc.groq?.whisper_model ?? ""}
+              disabled={!admin}
+              onChange={(e) => set("groq_whisper_model")(e.target.value)}
+              className="control h-10 w-full rounded-[12px] px-3 text-[13.5px] outline-none disabled:opacity-70"
+            >
+              {whisperModels.map((wm) => (
+                <option key={wm.id} value={wm.id}>{wm.id}</option>
+              ))}
+              {(edits.groq_whisper_model ?? doc.groq?.whisper_model) &&
+                !whisperModels.some((wm) => wm.id === (edits.groq_whisper_model ?? doc.groq?.whisper_model)) && (
+                  <option value={edits.groq_whisper_model ?? doc.groq?.whisper_model ?? ""}>
+                    {edits.groq_whisper_model ?? doc.groq?.whisper_model}
+                  </option>
+                )}
+            </select>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {testButton("groq_chat", { provider: "groq_chat", api_key: edits.groq_api_key, model: edits.groq_chat_model })}
+            {testButton("groq_whisper", { provider: "groq_whisper", api_key: edits.groq_api_key, model: edits.groq_whisper_model })}
+          </div>
+        </div>
+      </Section>
+
+      <Section title="Google Gemini" hint={poolBadge("google") ?? "Comma-separate multiple Gemini keys for automatic rotation."}>
+        <div className="grid max-w-[480px] gap-3">
+          <Field label="API key(s)" secret disabled={!admin} value={edits.google_api_key ?? ""} placeholder={doc.google?.is_key_set ? `${doc.google.api_key_preview} (${doc.google.key_count ?? 1} keys)` : "Not set"} onChange={set("google_api_key")} />
+          <ModelSelect label="Default model" provider="google" disabled={!admin} value={edits.google_model ?? doc.google?.model ?? ""} onChange={set("google_model")} />
+          {testButton("google", { provider: "google", api_key: edits.google_api_key, model: edits.google_model })}
+        </div>
+      </Section>
+
+      <Section title="Cloudflare Workers AI" hint={poolBadge("cloudflare") ?? "Comma-separate multiple tokens for automatic rotation."}>
+        <div className="grid max-w-[480px] gap-3">
+          <Field label="Account ID" disabled={!admin} value={edits.cf_account_id ?? doc.cloudflare?.account_id ?? ""} onChange={set("cf_account_id")} />
+          <Field label="API token(s)" secret disabled={!admin} value={edits.cf_api_token ?? ""} placeholder={doc.cloudflare?.is_token_set ? `${doc.cloudflare.api_token_preview} (${doc.cloudflare.key_count ?? 1} keys)` : "Not set"} onChange={set("cf_api_token")} />
+          <ModelSelect label="Default model" provider="cloudflare" disabled={!admin} value={edits.cf_model ?? doc.cloudflare?.model ?? ""} onChange={set("cf_model")} />
           {testButton("cloudflare", { provider: "cloudflare", account_id: edits.cf_account_id, api_key: edits.cf_api_token, model: edits.cf_model })}
         </div>
       </Section>
 
-      <Section title="Groq" hint="Fast chat models and Whisper transcription.">
+      <Section title="NVIDIA NIM" hint={poolBadge("nvidia") ?? "Comma-separate multiple NVIDIA NIM keys for automatic rotation."}>
         <div className="grid max-w-[480px] gap-3">
-          <Field label="API key" secret disabled={!admin} value={edits.groq_api_key ?? ""} placeholder={doc.groq.is_key_set ? doc.groq.api_key_preview : "Not set"} onChange={set("groq_api_key")} />
-          <Field label="Chat model" disabled={!admin} value={edits.groq_chat_model ?? doc.groq.chat_model} onChange={set("groq_chat_model")} />
-          <Field label="Whisper model" disabled={!admin} value={edits.groq_whisper_model ?? doc.groq.whisper_model} onChange={set("groq_whisper_model")} />
-          {testButton("groq_chat", { provider: "groq_chat", api_key: edits.groq_api_key, model: edits.groq_chat_model })}
-        </div>
-      </Section>
-
-      <Section title="OpenAI-compatible">
-        <div className="grid max-w-[480px] gap-3">
-          <Field label="API key" secret disabled={!admin} value={edits.openai_api_key ?? ""} placeholder={doc.openai.is_key_set ? doc.openai.api_key_preview : "Not set"} onChange={set("openai_api_key")} />
-          <Field label="Base URL" disabled={!admin} value={edits.openai_base_url ?? doc.openai.base_url} onChange={set("openai_base_url")} />
-          <Field label="Model" disabled={!admin} value={edits.openai_model ?? doc.openai.model} onChange={set("openai_model")} />
-          {testButton("openai", { provider: "openai", api_key: edits.openai_api_key, base_url: edits.openai_base_url, model: edits.openai_model })}
+          <Field label="API key(s)" secret disabled={!admin} value={edits.nvidia_api_key ?? ""} placeholder={doc.nvidia?.is_key_set ? `${doc.nvidia.api_key_preview} (${doc.nvidia.key_count ?? 1} keys)` : "Not set"} onChange={set("nvidia_api_key")} />
+          <ModelSelect label="Default model" provider="nvidia" disabled={!admin} value={edits.nvidia_model ?? doc.nvidia?.model ?? ""} onChange={set("nvidia_model")} />
+          {testButton("nvidia", { provider: "nvidia", api_key: edits.nvidia_api_key, model: edits.nvidia_model })}
         </div>
       </Section>
 
@@ -352,15 +932,17 @@ function ModelsTab() {
   const { user } = useAuth();
   return (
     <>
-      <Section title="Your model" hint="Use your own API key for everything you do in Lumia, including voice. Without one, Lumia uses the server's default model.">
-        <div className="max-w-[520px]">
+      <UserModelSelectionSection />
+      <WhisperVoiceSection />
+      <Section title="Your API keys (optional)" hint="Add one or more API keys per provider for automatic rotation. Without your own key, Lumia uses its rotated server pool.">
+        <div className="max-w-[540px]">
           <KeysForm />
         </div>
       </Section>
       {user?.role === "admin" && (
         <div className="mt-8 border-t border-[var(--edge)] pt-6">
-          <h2 className="mb-1 text-[12px] font-semibold tracking-wide text-fg-2 uppercase">Server default (administrator)</h2>
-          <p className="mb-4 text-[12.5px] text-fg-2">Used for anyone who has not added their own key.</p>
+          <h2 className="mb-1 text-[12px] font-semibold tracking-wide text-fg-2 uppercase">Server default pools (administrator)</h2>
+          <p className="mb-4 text-[12.5px] text-fg-2">Shared rotated pools used whenever users pick Lumia-hosted models.</p>
           <ServerDefaultSection />
         </div>
       )}

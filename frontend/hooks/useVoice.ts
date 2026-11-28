@@ -39,6 +39,8 @@ export interface VoiceState {
   supported: boolean;
   /** Browser SpeechRecognition exists: the wake word can work. */
   wakeSupported: boolean;
+  /** Prefer Groq Whisper (/api/audio/transcribe) for push-to-talk commands. */
+  useWhisper: boolean;
   /** The wake loop is running right now. */
   wakeActive: boolean;
   /** The microphone is open (wake loop or a capture). Drives the menu bar indicator. */
@@ -69,6 +71,7 @@ interface Cfg {
   voiceName?: string;
   ttsVoice?: string;
   shortcut: string;
+  useWhisper: boolean;
 }
 
 interface SRResultEvent {
@@ -94,6 +97,7 @@ const INITIAL: VoiceState = {
   enabled: false,
   supported: false,
   wakeSupported: false,
+  useWhisper: false,
   wakeActive: false,
   micLive: false,
   transcript: "",
@@ -119,7 +123,7 @@ function set(patch: Partial<VoiceState>) {
   listeners.forEach((l) => l());
 }
 
-let cfg: Cfg = { enabled: false, wake: true, replies: true, shortcut: "Alt+Space" };
+let cfg: Cfg = { enabled: false, wake: true, replies: true, shortcut: "Alt+Space", useWhisper: false };
 let prefSink: ((p: Partial<Prefs>) => void) | null = null;
 let pendingPrefs: Partial<Prefs> | null = null;
 let attached = 0;
@@ -171,7 +175,14 @@ function refresh() {
   const capturing = armed || recorder !== null;
   const wakeActive = wantWakeLoop();
   const micLive = wakeActive || capturing || stream !== null;
-  const patch: Partial<VoiceState> = { wakeActive, micLive, enabled: cfg.enabled, replies: cfg.replies, shortcut: cfg.shortcut };
+  const patch: Partial<VoiceState> = {
+    wakeActive,
+    micLive,
+    enabled: cfg.enabled,
+    replies: cfg.replies,
+    shortcut: cfg.shortcut,
+    useWhisper: cfg.useWhisper,
+  };
   if (st.state === "off" && (cfg.enabled || capturing)) patch.state = "idle";
   if (st.state === "idle" && !cfg.enabled && !capturing) patch.state = "off";
   set(patch);
@@ -404,13 +415,19 @@ export function pushToTalk() {
   armed = true;
   captureKind = "push";
   cmdText = "";
-  if (srCtor() && !srBroken) {
+  if ((cfg.useWhisper && recorderSupported()) || !srCtor() || srBroken) {
+    if (recorderSupported()) {
+      void startRecorder();
+    } else {
+      armed = false;
+      captureKind = null;
+      set({ state: floor(), error: "This browser cannot capture speech." });
+    }
+  } else if (srCtor() && !srBroken) {
     void ensureStream();
     abortRec();
     startRec();
     armPause();
-  } else if (recorderSupported()) {
-    void startRecorder();
   } else {
     armed = false;
     captureKind = null;

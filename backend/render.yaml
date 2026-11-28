@@ -1,0 +1,65 @@
+# Render Blueprint for Lumia OS Backend (single-repo deployment).
+# Note: Render Blueprints use `render.yaml` (Render does not support `render.json`).
+# Deploy from the repository root; `rootDir: backend` scopes builds and deploys to `backend/`.
+
+services:
+  - type: web
+    name: lumia-backend
+    runtime: python
+    rootDir: backend
+    # Free tier works immediately with ephemeral DATA_DIR storage (sleeps after 15m idle).
+    # For persistent uploaded/generated assets and zero cold starts, switch `plan` to `starter`,
+    # uncomment the `disk` block below, and set DATA_DIR to `/var/data`.
+    plan: free
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /api/health
+    # disk:
+    #   name: lumia-data
+    #   mountPath: /var/data
+    #   sizeGB: 5
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.14.10"
+      - key: MONGODB_URI
+        sync: false # Required: MongoDB Atlas URI (mongodb+srv://...)
+      - key: MONGODB_DB
+        value: lumia_os
+      - key: JWT_SECRET
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: none # Required for cross-site cookies between *.vercel.app and *.onrender.com (use "lax" with same-site custom domains)
+      - key: CORS_ORIGINS
+        sync: false # Required: JSON array or comma-separated Vercel URLs, e.g. ["https://your-app.vercel.app"]
+      - key: LLM_PROVIDER
+        value: auto
+      - key: CF_ACCOUNT_ID
+        sync: false
+      - key: CF_API_TOKEN
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: SANDBOX_PROVIDER
+        value: e2b
+      - key: E2B_API_KEY
+        sync: false
+      - key: E2B_TEMPLATE
+        value: lumia-os
+      - key: E2B_TEMPLATE_BROWSER
+        value: lumia-browser
+      - key: DATA_DIR
+        value: data # Set to /var/data if using the Render persistent disk above
+      - key: MEMORY_AUTOLEARN
+        value: "true"
+      # Optional env vars you can add in the Render Dashboard Environment tab as needed:
+      # - CORS_ORIGIN_REGEX (e.g. https://your-app-.*\.vercel\.app for Vercel preview deployments)
+      # - PUBLIC_BASE_URL (defaults automatically to Render's RENDER_EXTERNAL_URL)
+      # - CLOUDFLARE_KEY_POOL / GROQ_KEY_POOL / GOOGLE_KEY_POOL / NVIDIA_KEY_POOL
+      # - CF_MODEL / GROQ_CHAT_MODEL / GOOGLE_MODEL / NVIDIA_MODEL / OPENAI_API_KEY / ENCRYPTION_KEY
+      # - RENDER_SERVICE_URL / RENDER_SERVICE_TOKEN (for external Remotion video export)

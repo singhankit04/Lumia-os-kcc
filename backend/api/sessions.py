@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.auth import current_user, get_ctx, ws_user
+from llm.rotation import SUPPORTED_PROVIDERS, normalize_provider
 from runtime.context import RuntimeContext
 from runtime.registry import AppDefinition
 from runtime.session import Session
@@ -21,11 +22,20 @@ router = APIRouter(tags=["sessions"])
 class CreateSessionRequest(BaseModel):
     app_id: str
     project_id: Optional[str] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
 
 
 class MessageRequest(BaseModel):
     content: str = Field(min_length=1, max_length=20000)
-    voice: bool = False  # the reply will be spoken aloud: use the conversational spoken style
+    voice: bool = False
+    provider: Optional[str] = None
+    model: Optional[str] = None
+
+
+class SessionModelPatch(BaseModel):
+    provider: str = "auto"
+    model: str = "auto"
 
 
 async def project_exists(ctx: RuntimeContext, kind: str, user_id: str, project_id: str) -> bool:
@@ -46,9 +56,31 @@ async def _owned_session(ctx: RuntimeContext, session_id: str, user: dict) -> tu
     return session, app_def
 
 
+def _apply_model_meta(meta: dict, provider: Optional[str], model: Optional[str]) -> None:
+    if provider is not None:
+        p = normalize_provider(provider) if provider != "auto" else "auto"
+        if p == "auto":
+            meta.pop("provider", None)
+        elif p in SUPPORTED_PROVIDERS:
+            meta["provider"] = p
+        else:
+            raise HTTPException(422, f"Unsupported provider '{provider}'")
+    if model is not None:
+        m = model.strip()
+        if not m or m == "auto":
+            meta.pop("model", None)
+        else:
+            meta["model"] = m
+
+
 async def _runner(ctx: RuntimeContext, session: Session):
-    """Runner bound to the session owner's own LLM key (server default when they have none)."""
-    llm, model = await ctx.route(session.user_id, session.app_id)
+    """Runner bound to the session's model override, user selection/key, or Lumia pool."""
+    llm, model = await ctx.route(
+        session.user_id,
+        session.app_id,
+        override_provider=session.meta.get("provider"),
+        override_model=session.meta.get("model"),
+    )
     return ctx.make_runner(llm, model)
 
 
@@ -70,7 +102,7 @@ async def run_turn(ctx: RuntimeContext, session: Session, app_def: AppDefinition
                 except Exception:
                     logger.exception("after_turn hook failed for %s", app_def.app_id)
             if getattr(ctx, "memory", None) is not None:
-                ctx.memory.schedule(session)  # learn from this exchange in the background
+                ctx.memory.schedule(session)
 
 
 @router.post("/sessions")
@@ -86,6 +118,7 @@ async def create_session(body: CreateSessionRequest, user: dict = Depends(curren
         if not await project_exists(ctx, app_def.project_kind, user["_id"], body.project_id):
             raise HTTPException(404, "Project not found")
         meta["project_id"] = body.project_id
+    _apply_model_meta(meta, body.provider, body.model)
     session = await ctx.session_store.create(app_def.app_id, user_id=user["_id"], meta=meta)
     return {"session_id": session.id, "app_id": session.app_id, "project_id": meta.get("project_id")}
 
@@ -108,6 +141,23 @@ async def get_session(session_id: str, user: dict = Depends(current_user), ctx: 
     }
 
 
+@router.patch("/sessions/{session_id}/model")
+async def update_session_model(
+    session_id: str,
+    body: SessionModelPatch,
+    user: dict = Depends(current_user),
+    ctx: RuntimeContext = Depends(get_ctx),
+):
+    session, _ = await _owned_session(ctx, session_id, user)
+    _apply_model_meta(session.meta, body.provider, body.model)
+    await ctx.session_store.save(session)
+    return {
+        "session_id": session.id,
+        "provider": session.meta.get("provider", "auto"),
+        "model": session.meta.get("model", "auto"),
+    }
+
+
 @router.delete("/sessions/{session_id}")
 async def delete_session(session_id: str, user: dict = Depends(current_user), ctx: RuntimeContext = Depends(get_ctx)):
     if not await ctx.session_store.delete(session_id, user["_id"]):
@@ -123,6 +173,8 @@ async def send_message(session_id: str, body: MessageRequest, user: dict = Depen
     session, app_def = await _owned_session(ctx, session_id, user)
     if session.lock.locked():
         raise HTTPException(409, "A turn is already running for this session")
+    if body.provider is not None or body.model is not None:
+        _apply_model_meta(session.meta, body.provider, body.model)
 
     async def event_stream() -> AsyncIterator[str]:
         try:
@@ -160,6 +212,8 @@ async def websocket_session(websocket: WebSocket, session_id: str):
             if session.lock.locked():
                 await websocket.send_json({"type": "error", "message": "A turn is already running"})
                 continue
+            if data.get("provider") is not None or data.get("model") is not None:
+                _apply_model_meta(session.meta, data.get("provider"), data.get("model"))
             async for event in run_turn(ctx, session, app_def, content, bool(data.get("voice"))):
                 await websocket.send_json(event)
     except WebSocketDisconnect:

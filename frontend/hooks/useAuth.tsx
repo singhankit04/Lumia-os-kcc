@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ApiError, authApi, setUnauthorizedHandler } from "@/lib/api";
 import { resetAgentSessions } from "@/hooks/useAgentSession";
+import { refreshLLMCatalog, resetLLMCatalog } from "@/hooks/useLLMCatalog";
 import { resetVoiceSession } from "@/lib/voice/agent";
 import type { User } from "@/lib/types";
 
@@ -51,6 +52,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setOffline(false);
         setUser(me);
         setPhase(me ? "authed" : "guest");
+        if (me) void refreshLLMCatalog(false);
+        else resetLLMCatalog();
       } catch {
         if (cancelled) return;
         setOffline(true);
@@ -66,6 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       resetAgentSessions();
+      resetLLMCatalog();
       resetVoiceSession();
       setUser(null);
       setPhase("guest");
@@ -75,14 +79,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const u = await authApi.login(email, password);
+    resetLLMCatalog();
     setUser(u);
     setPhase("authed");
+    void refreshLLMCatalog(false);
   }, []);
 
   const signup = useCallback(async (name: string, email: string, password: string) => {
     const u = await authApi.signup(name, email, password);
+    resetLLMCatalog();
     setUser(u);
     setPhase("authed");
+    void refreshLLMCatalog(false);
   }, []);
 
   const logout = useCallback(async () => {
@@ -92,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       /* cookies are cleared by the server when reachable; the UI signs out regardless */
     }
     resetAgentSessions();
+    resetLLMCatalog();
     resetVoiceSession();
     setUser(null);
     setPhase("guest");

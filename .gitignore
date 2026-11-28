@@ -1,6 +1,7 @@
-# Ignore everything in the repository root except .gitignore, frontend/, and backend/
+# Ignore everything in the repository root except .gitignore, render.yaml, frontend/, and backend/
 /*
 !.gitignore
+!render.yaml
 !frontend/
 !backend/
 

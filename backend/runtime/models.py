@@ -1,26 +1,26 @@
 """Model routing and capability profiles.
 
-A *model spec* is ``"provider:model"`` (provider in cloudflare|groq|openai) or just ``"model"`` (use the user's /
+A *model spec* is ``"provider:model"`` (provider in cloudflare|groq|google|nvidia) or just ``"model"`` (use the user's /
 server's active provider). Specs are configured per app group in settings (ASSISTANT_MODEL, IDE_MODEL, VIDEO_MODEL,
-MEMORY_MODEL, DEFAULT_MODEL), so e.g. the IDE can run a frontier model while memory extraction uses a cheap one.
+MEMORY_MODEL, DEFAULT_MODEL), or selected dynamically per user/session from the live model catalog.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
-PROVIDERS = ("cloudflare", "groq", "openai")
+PROVIDERS = ("cloudflare", "groq", "google", "nvidia")
 
 
 @dataclass(frozen=True)
 class ModelProfile:
-    """What a model can do; drives history budget, output size and tool streaming."""
+    """What a model can do; drives history budget, output size and tool behavior."""
     name: str = "default"
     context_tokens: int = 128_000
     max_output: int = 8_192
-    native_tools: bool = True       # structured tool_calls (else rely on text parsing)
-    stream_tools: bool = True       # can stream while tools are offered
-    text_tool_calls: bool = False   # emits <tool_call> markup as text (parsed by the adapter)
+    native_tools: bool = True
+    stream_tools: bool = True
+    text_tool_calls: bool = False
 
     @property
     def history_chars(self) -> int:
@@ -28,41 +28,63 @@ class ModelProfile:
         return int(self.context_tokens * 3.5 * 0.45)
 
 
-# First substring match wins (lower-cased model id). Keep specific entries before generic ones.
-_PROFILES = [
-    ("glm-5", ModelProfile("glm-5", context_tokens=200_000, max_output=32_000, stream_tools=False, text_tool_calls=True)),
-    ("glm-4", ModelProfile("glm-4", context_tokens=128_000, max_output=16_000, stream_tools=False, text_tool_calls=True)),
-    ("claude", ModelProfile("claude", context_tokens=200_000, max_output=32_000)),
-    ("gpt-5", ModelProfile("gpt-5", context_tokens=400_000, max_output=64_000)),
-    ("gpt-4", ModelProfile("gpt-4", context_tokens=128_000, max_output=16_000)),
-    ("gemini", ModelProfile("gemini", context_tokens=1_000_000, max_output=32_000)),
-    ("llama-3", ModelProfile("llama-3", context_tokens=128_000, max_output=8_000)),
-    ("qwen", ModelProfile("qwen", context_tokens=128_000, max_output=16_000)),
-    ("deepseek", ModelProfile("deepseek", context_tokens=128_000, max_output=16_000)),
-]
 DEFAULT_PROFILE = ModelProfile()
 
 
-def profile_for(model: Optional[str]) -> ModelProfile:
-    m = (model or "").lower()
-    for needle, profile in _PROFILES:
-        if needle in m:
-            return profile
+def profile_for(model: Optional[str], catalog_caps: Optional[dict[str, Any]] = None) -> ModelProfile:
+    """Resolve model capability profile dynamically from discovered catalog metadata."""
+    caps = catalog_caps
+    mid = (model or "").strip()
+    if caps is None and mid:
+        try:
+            from llm.catalog.store import catalog_store
+            low = mid.lower()
+            for ep in catalog_store._endpoints.values():
+                if (
+                    str(ep.get("provider_model_id", "")).lower() == low
+                    or str(ep.get("logical_model_id", "")).lower() == low
+                    or str(ep.get("endpoint_id", "")).lower() == low
+                ):
+                    caps = ep.get("capabilities") or {}
+                    break
+        except Exception:
+            caps = None
+
+    if isinstance(caps, dict) and caps:
+        ctx = int(caps.get("context_window") or 128_000)
+        max_out = int(caps.get("max_output_tokens") or 8_192)
+        supports_tools = bool(caps.get("supports_tools", True))
+        supports_streaming = bool(caps.get("supports_streaming", True))
+        return ModelProfile(
+            name=mid or "discovered",
+            context_tokens=max(4_096, ctx),
+            max_output=max(1_024, min(max_out, ctx)),
+            native_tools=supports_tools,
+            stream_tools=supports_streaming,
+            text_tool_calls=True,
+        )
+
     return DEFAULT_PROFILE
 
 
 def parse_spec(spec: str) -> Tuple[Optional[str], str]:
-    """``"openai:gpt-5"`` -> (``"openai"``, ``"gpt-5"``); ``"@cf/zai-org/glm-5"`` -> (None, same)."""
+    """``"google:gemini-2.5-flash"`` -> (``"google"``, ``"gemini-2.5-flash"``); ``"@cf/zai-org/glm-5"`` -> (None, same)."""
     spec = (spec or "").strip()
     head, sep, rest = spec.partition(":")
-    if sep and head.lower() in PROVIDERS and rest.strip():
-        return head.lower(), rest.strip()
+    norm_head = "cloudflare" if head.lower() == "cloudfare" else head.lower()
+    if sep and norm_head in PROVIDERS and rest.strip():
+        return norm_head, rest.strip()
     return None, spec
 
 
-# app id -> settings group
-_GROUPS = {"ide": "ide", "codegen": "ide", "video": "video", "videostudio": "video", "video-studio": "video",
-           "memory": "memory"}
+_GROUPS = {
+    "ide": "ide",
+    "codegen": "ide",
+    "video": "video",
+    "videostudio": "video",
+    "video-studio": "video",
+    "memory": "memory",
+}
 
 
 def group_for(app_id: str) -> str:
@@ -70,6 +92,6 @@ def group_for(app_id: str) -> str:
 
 
 def spec_for(settings: Any, app_id: str) -> str:
-    """Configured spec for an app group, falling back to DEFAULT_MODEL ('' = provider's own default)."""
+    """Configured spec for an app group, falling back to DEFAULT_MODEL ('' = dynamic router selection)."""
     group = group_for(app_id)
     return (getattr(settings, f"{group}_model", "") or getattr(settings, "default_model", "") or "").strip()

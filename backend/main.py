@@ -9,7 +9,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import AsyncIterator, Optional
 
-# Allow `uvicorn main:app` from backend/ and `pytest` alike: backend/ must be importable as top level.
 BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
@@ -18,19 +17,22 @@ from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
-from api import auth, apps as apps_api, audio, browser as browser_api, ide, keys, sessions, settings as settings_api, tools, userdata, video  # noqa: E402
+from api import auth, apps as apps_api, audio, browser as browser_api, ide, keys, llm as llm_api, sessions, settings as settings_api, tools, userdata, video  # noqa: E402
 from apps import (ASSISTANT_APP, BROWSER_APP, CODE_GENERATOR_APP, CREW_APP, DATA_APP, DESIGNER_APP, DOCS_APP,  # noqa: E402
                   FILES_APP, IDE_APP, MEMORY_APP, RESEARCH_APP, SETTINGS_APP, VIDEO_STUDIO_APP)
 from apps.common import memory_tools  # noqa: E402
 from config import Settings, get_settings  # noqa: E402
 from db import create_client, ensure_indexes  # noqa: E402
+from llm.catalog.store import catalog_store  # noqa: E402
+from llm.catalog.synchronizer import synchronizer  # noqa: E402
+from llm.client_factory import LLMProvider, LumiaLLMBridge, close_all_cached_clients  # noqa: E402
+from llm.rotation import SUPPORTED_PROVIDERS, key_manager, normalize_provider, split_key_pool  # noqa: E402
 from runtime.audio import GroqWhisperService  # noqa: E402
 from runtime.context import RuntimeContext  # noqa: E402
 from runtime.data import Data  # noqa: E402
 from runtime.integrations import CodeRunner, MediaGenerator, RenderClient  # noqa: E402
 from runtime.speech import SpeechService  # noqa: E402
 from runtime.memory import MemoryService  # noqa: E402
-from runtime.llm import CloudflareAdapter, GroqAdapter, LLMProvider, OpenAICompatibleAdapter  # noqa: E402
 from runtime.prompt import PromptAssembler  # noqa: E402
 from runtime.registry import AppRegistry  # noqa: E402
 from runtime.browser import BrowserManager  # noqa: E402
@@ -47,21 +49,30 @@ UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def build_llm(settings: Settings) -> LLMProvider:
-    name = (settings.llm_provider or "cloudflare").strip().lower()
-    if name == "groq":
-        return GroqAdapter(api_key=settings.groq_api_key, default_model=settings.groq_chat_model)
-    if name == "openai":
-        return OpenAICompatibleAdapter(base_url=settings.openai_base_url, api_key=settings.openai_api_key,
-                                       default_model=settings.openai_model)
-    return CloudflareAdapter(account_id=settings.cf_account_id, api_token=settings.cf_api_token,
-                             default_model=settings.cf_model)
+    prov = normalize_provider(settings.llm_provider or "auto")
+    if prov not in SUPPORTED_PROVIDERS:
+        prov = "auto"
+    default_model = (settings.default_model or "").strip() or "auto"
+    if default_model == "auto" and prov in SUPPORTED_PROVIDERS:
+        per_prov = {
+            "cloudflare": settings.cf_model,
+            "groq": settings.groq_chat_model,
+            "google": settings.google_model,
+            "nvidia": settings.nvidia_model,
+        }.get(prov, "")
+        default_model = (per_prov or "").strip() or "auto"
+    return LumiaLLMBridge(
+        provider=prov,
+        default_model=default_model,
+        pool_manager=key_manager,
+        allow_provider_fallback=(prov == "auto"),
+    )
 
 
 def build_registry() -> AppRegistry:
     registry = AppRegistry()
     for app_def in ALL_APPS:
         registry.register(app_def)
-    # Backwards-compatible aliases used by the earlier frontend
     registry.register(replace(VIDEO_STUDIO_APP, app_id="videostudio"))
     registry.register(replace(VIDEO_STUDIO_APP, app_id="video-studio"))
     registry.register(replace(CODE_GENERATOR_APP, app_id="code-generator"))
@@ -77,8 +88,17 @@ async def build_context(settings: Settings, db: Optional[object] = None, llm: Op
         client = create_client(settings.mongodb_uri)
         db = client[settings.mongodb_db]
         if not settings.mongodb_uri.startswith("mongomock"):
-            await client.admin.command("ping")  # fail fast on a bad MONGODB_URI
+            await client.admin.command("ping")
     await ensure_indexes(db)
+
+    catalog_store.set_db(db)
+    enc_secret = settings.encryption_key or settings.jwt_secret
+    key_manager.configure_persistence(db=db, encryption_secret=enc_secret, settings=settings)
+    await key_manager.load_from_db(db, enc_secret)
+    key_manager.load_from_settings(settings)
+
+    groq_keys = split_key_pool([settings.groq_key_pool, settings.groq_api_key])
+    whisper_key = groq_keys[0] if groq_keys else ""
 
     data = Data(db, settings)
     ctx = RuntimeContext(
@@ -87,7 +107,11 @@ async def build_context(settings: Settings, db: Optional[object] = None, llm: Op
         llm_provider=llm or build_llm(settings),
         app_registry=build_registry(),
         settings=settings,
-        whisper_service=GroqWhisperService(api_key=settings.groq_api_key, model=settings.groq_whisper_model),
+        whisper_service=GroqWhisperService(
+            api_key=whisper_key,
+            model=settings.groq_whisper_model,
+            pool_manager=key_manager,
+        ),
         db=db,
         data=data,
         user_keys=UserKeyStore(db, settings),
@@ -97,6 +121,7 @@ async def build_context(settings: Settings, db: Optional[object] = None, llm: Op
         speech=SpeechService(settings),
         render=RenderClient(settings.render_service_url, token=settings.render_service_token),
         code_runner=CodeRunner(settings),
+        key_manager=key_manager,
         global_tools=lambda tc: [t for t in memory_tools(tc) if t.name in ("remember", "recall")],
     )
     ctx.memory = MemoryService(ctx)
@@ -105,24 +130,41 @@ async def build_context(settings: Settings, db: Optional[object] = None, llm: Op
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    settings = get_settings()
-    if not hasattr(app.state, "ctx"):  # tests may pre-populate app.state.ctx
+    settings = getattr(app.state, "_settings", None) or get_settings()
+    if not hasattr(app.state, "ctx"):
         app.state.ctx = await build_context(settings)
     ctx: RuntimeContext = app.state.ctx
     if settings.sandbox_provider == "local":
         logger.warning("SANDBOX_PROVIDER=local: IDE commands run on the host and are NOT isolated (dev only)")
     elif not settings.e2b_api_key:
         logger.warning("E2B_API_KEY is not set: AI IDE sandboxes and the Data Analyst are unavailable")
-    logger.info("Lumia OS backend online: %d apps, db=%s, llm=%s", len(ctx.app_registry.list_apps()),
-                "memory" if settings.mongodb_uri.startswith("mongomock") else "mongodb", settings.llm_provider)
+    logger.info(
+        "Lumia OS backend online: %d apps, db=%s, llm=%s",
+        len(ctx.app_registry.list_apps()),
+        "memory" if settings.mongodb_uri.startswith("mongomock") else "mongodb",
+        settings.llm_provider,
+    )
     ctx.sandbox.start_reaper()
     ctx.browser.start_reaper()
+
+    # Background dynamic catalog discovery & key health probing
+    for coro in (
+        synchronizer.sync_all_providers(),
+        synchronizer.start_periodic_sync(interval_hours=6),
+        key_manager.run_health_prober(),
+        key_manager.sync_stats_to_db(),
+    ):
+        task = asyncio.create_task(coro)
+        ctx.tasks.add(task)
+        task.add_done_callback(ctx.tasks.discard)
+
     yield
     for task in list(ctx.tasks):
         task.cancel()
     await ctx.sandbox.close_all()
     await ctx.browser.close_all()
     await ctx.close_user_adapters()
+    await close_all_cached_clients()
     await ctx.code_runner.close_all()
     for closer in (ctx.llm_provider.aclose, ctx.whisper_service.aclose, ctx.media.aclose, ctx.speech.aclose, ctx.render.aclose):
         try:
@@ -136,19 +178,19 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title="Lumia OS API", version="2.0.0", lifespan=lifespan,
                   description="Backend and shared agent runtime for Lumia OS")
+    app.state._settings = settings
 
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
                        allow_methods=["*"], allow_headers=["*"])
 
     @app.middleware("http")
     async def csrf_origin_check(request: Request, call_next):
-        # Cookies are SameSite=Lax; additionally reject state-changing requests from foreign browser origins.
         origin = request.headers.get("origin")
         if request.method in UNSAFE_METHODS and origin and origin not in settings.cors_origins:
             return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
         return await call_next(request)
 
-    for module in (auth, sessions, apps_api, settings_api, keys, audio, tools, ide, video, userdata, browser_api):
+    for module in (auth, sessions, apps_api, settings_api, keys, llm_api, audio, tools, ide, video, userdata, browser_api):
         app.include_router(module.router, prefix="/api")
 
     @app.get("/api/health", tags=["health"])
@@ -170,4 +212,23 @@ app = create_app()
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+
+    reload_excludes = [
+        str(p.resolve())
+        for p in (
+            BACKEND_DIR / "venv",
+            BACKEND_DIR / ".venv",
+            BACKEND_DIR / "data",
+            BACKEND_DIR / "tests",
+            BACKEND_DIR / "__pycache__",
+            BACKEND_DIR.parent / ".pytest_cache",
+        )
+        if p.is_dir()
+    ] + ["*.pyc", "*.pyo"]
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True,
+        reload_excludes=reload_excludes,
+    )

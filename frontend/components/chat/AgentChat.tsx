@@ -10,6 +10,7 @@ import { APPS } from "@/lib/apps";
 import type { AppId, MessagePart, UIMessage } from "@/lib/types";
 import { Composer, type ComposerVariant } from "./Composer";
 import { Markdown } from "./Markdown";
+import ModelPicker from "./ModelPicker";
 import { ToolCard } from "./ToolCard";
 
 export function greeting(): string {
@@ -296,6 +297,9 @@ export default function AgentChat({
 
       {composerVariant !== "hidden" && (
         <div className={clsx("shrink-0", hero ? "px-6 pt-2 pb-5" : "pb-3", !hero && (panel ? "px-3" : "px-5"))}>
+          <div className="mx-auto mb-1.5 flex items-center justify-between gap-2" style={{ maxWidth: composerVariant === "hero" ? 760 : composerVariant === "bubble" ? 720 : undefined }}>
+            <ModelPicker sessionId={s.sessionId} compact={panel} />
+          </div>
           <Composer
             variant={composerVariant}
             busy={busy}
