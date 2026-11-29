@@ -50,12 +50,63 @@ _GOOGLE_UNSUPPORTED_KWARGS = frozenset({"max_retries", "timeout", "http_async_cl
 _GEMINI_DROP_SCHEMA_KEYS = frozenset({"$schema", "additionalProperties", "default", "title"})
 
 
+class LlmError(Exception):
+    """A provider failure, typed so the runner can retry or stop cleanly instead of showing error text as the answer.
+
+    ``kind``: rate_limit | overloaded | context_overflow | auth | bad_request | timeout | quota.
+    """
+
+    RETRYABLE = frozenset({"rate_limit", "overloaded", "timeout"})
+    partial = False  # True when visible text had already been streamed before the failure
+
+    def __init__(self, kind: str, message: str = "", retry_after: float | None = None, status: int | None = None) -> None:
+        super().__init__(message or kind)
+        self.kind = kind
+        self.retry_after = retry_after
+        self.status = status
+
+    @property
+    def retryable(self) -> bool:
+        return self.kind in self.RETRYABLE
+
+
+_CONTEXT_MARKERS = ("context length", "context_length", "maximum context", "context window", "too many tokens",
+                    "prompt is too long", "input is too long", "reduce the length", "token limit")
+
+
+def llm_error_from(exc: Exception, err_class: str = "", safe_text: str = "") -> LlmError:
+    """Map any provider exception (or ``_classify_error`` class) onto a typed LlmError."""
+    if isinstance(exc, LlmError):
+        return exc
+    text = (safe_text or str(exc)).lower()
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    status = status if isinstance(status, int) else None
+    err_class = err_class or _classify_error(exc)
+    if any(k in text for k in _CONTEXT_MARKERS):
+        kind = "context_overflow"
+    elif err_class == "rate_limit":
+        kind = "rate_limit"
+    elif err_class == "quota_exhausted":
+        kind = "quota"
+    elif err_class == "auth_error":
+        kind = "auth"
+    elif err_class in ("timeout", "connection"):
+        kind = "timeout"
+    elif (status or 0) >= 500 or any(k in text for k in ("overloaded", "503", "502", "500", "unavailable", "internal server")):
+        kind = "overloaded"
+    else:
+        kind = "bad_request"
+    return LlmError(kind, (safe_text or str(exc))[:300], _extract_retry_after(exc) if kind == "rate_limit" else None, status)
+
+
 @dataclass
 class StreamChunk:
-    type: str  # "text_delta" | "tool_calls" | "finish"
+    type: str  # "text_delta" | "tool_calls" | "tool_progress" | "thinking" | "usage" | "finish"
     text: Optional[str] = None
     tool_calls: Optional[List[dict]] = None
     finish_reason: Optional[str] = None
+    progress: Optional[dict] = None  # tool_progress: {"name": tool being written, "chars": argument size so far}
+    usage: Optional[dict] = None  # usage: {"input_tokens", "output_tokens", "total_tokens", "provider", "model", "estimated"}
 
 
 class LLMProvider(ABC):
@@ -144,8 +195,8 @@ def parse_text_tool_calls(text: str) -> tuple[str, list[dict]]:
                     "function": {"name": name, "arguments": json.dumps(args_dict)},
                 }
             )
+        cleaned = TOOL_CALL_BLOCK.sub("", text).strip()  # also drops a truncated call: never show or half-run it
         if calls:
-            cleaned = TOOL_CALL_BLOCK.sub("", text).strip()
             return cleaned, calls
 
     if "```" in text and ('"name"' in text or '"tool"' in text):
@@ -180,6 +231,35 @@ def parse_text_tool_calls(text: str) -> tuple[str, list[dict]]:
             cleaned = cleaned.strip()
 
     return cleaned, calls
+
+
+async def _heartbeat(source: Any, since: float, interval: float = 2.0):
+    """Iterate an async iterator, but also yield ``(None, seconds_waited)`` whenever ``interval`` seconds pass without output.
+
+    Reasoning models spend minutes silent before the first visible token and some providers send tool-call arguments in one
+    piece at the very end. The beats let the UI show progress and keep the SSE connection from looking dead to proxies.
+    """
+    it = source.__aiter__()
+    pending = asyncio.ensure_future(it.__anext__())
+    try:
+        while True:
+            done, _ = await asyncio.wait({pending}, timeout=interval)
+            if not done:
+                yield None, int(time.monotonic() - since)
+                continue
+            try:
+                item = pending.result()
+            except StopAsyncIteration:
+                return
+            yield item, 0
+            pending = asyncio.ensure_future(it.__anext__())
+    finally:
+        if not pending.done():
+            pending.cancel()
+
+
+async def _single(awaitable: Any):
+    yield await awaitable
 
 
 # ── Client Cache & HTTP Header Hook ───────────────────────────────────────────
@@ -385,11 +465,14 @@ def _classify_error(exc: Exception) -> str:
         return "quota_exhausted"
     if status == 403 and any(k in exc_str for k in ("permission", "forbidden", "invalid", "api key", "authentication", "authorization")):
         return "auth_error"
+    if any(k in exc_str for k in ("failed to parse tool call", "tool_use_failed", "invalid tool call")):
+        return "bad_tool_call"  # the model garbled one call's JSON: a retry usually works, the model is not tool-incapable
     if status in (400, 422) and any(k in exc_str for k in ("tool", "function", "bind_tools", "does not support tools")):
         return "unsupported_tools"
-    if any(k in exc_str for k in ("timeout", "timed out", "readtimeout", "connecttimeout")):
-        return "timeout"
-    if any(k in exc_str for k in ("connection", "eof", "reset", "network", "dns", "connecterror")):
+    if "timeout" in cls_name or any(k in exc_str for k in ("timeout", "timed out", "readtimeout", "connecttimeout")):
+        return "timeout"  # class name too: httpx timeouts often carry an empty message
+    if any(k in cls_name for k in ("connecterror", "connectionerror", "networkerror", "remoteprotocolerror")) or any(
+            k in exc_str for k in ("connection", "eof", "reset", "network", "dns", "connecterror")):
         return "connection"
     return "fatal"
 
@@ -690,20 +773,13 @@ class LumiaLLMBridge(LLMProvider):
 
         if not candidates:
             target = self.provider if self.provider != "auto" else "any configured provider"
-            yield StreamChunk(
-                type="text_delta",
-                text=(
-                    f"⚠️ **No API key or discovered model ready for {target}**\n\n"
-                    "Add your API key for **Groq**, **Google**, **Cloudflare**, or **NVIDIA NIM** in **Settings → Models**, "
-                    "or select an available model from Lumia's model picker."
-                ),
-            )
-            yield StreamChunk(type="finish", finish_reason="error")
-            return
+            raise LlmError("auth", f"No API key or discovered model ready for {target}. Add a key for Groq, Google, "
+                                   "Cloudflare or NVIDIA NIM in Settings > Models, or pick an available model.")
 
         lc_messages = _messages_to_langchain(messages, system)
         trail: list[FallbackAttempt] = []
         last_error_msg = ""
+        last_error: LlmError | None = None
 
         for step_idx, (cand_prov, cand_model, mgr, caps) in enumerate(candidates, 1):
             norm_tools = _normalize_tools(tools, cand_prov) if tools else []
@@ -721,7 +797,7 @@ class LumiaLLMBridge(LLMProvider):
                     api_key, lease_id = await mgr.acquire_key_with_lease(cand_prov)
                 except CoolingError as cool_exc:
                     wait_secs = cool_exc.pool_ready_at - time.monotonic()
-                    if 0 < wait_secs <= 2.0 and not self.allow_provider_fallback:
+                    if 0 < wait_secs <= 40.0 and not self.allow_provider_fallback:  # pinned model: waiting beats failing the whole agent turn
                         await asyncio.sleep(wait_secs + 0.05)
                         continue
                     trail.append(
@@ -734,6 +810,7 @@ class LumiaLLMBridge(LLMProvider):
                         )
                     )
                     last_error_msg = f"All keys for {cand_prov} are temporarily rate-limited (cooldown {max(1, int(wait_secs))}s)."
+                    last_error = LlmError("rate_limit", last_error_msg, max(1.0, wait_secs))
                     break
                 except RuntimeError as rt_exc:
                     trail.append(
@@ -746,6 +823,7 @@ class LumiaLLMBridge(LLMProvider):
                         )
                     )
                     last_error_msg = str(rt_exc)
+                    last_error = LlmError("quota", last_error_msg)
                     break
 
                 try:
@@ -765,64 +843,88 @@ class LumiaLLMBridge(LLMProvider):
                     chunk_agg: AIMessageChunk | None = None
                     final_msg: AIMessage | None = None
                     ttft_ms: int | None = None
+                    tool_progress: dict[int, dict] = {}
+                    last_progress = 0
 
-                    use_invoke_only = (cand_prov == "cloudflare" and bool(norm_tools)) or (caps.get("supports_streaming") is False)
-                    if use_invoke_only:
-                        final_msg = await runnable.ainvoke(lc_messages)
-                        ttft_ms = int((time.monotonic() - t0) * 1000)
-                        raw_txt = _extract_text_from_content(getattr(final_msg, "content", ""))
-                        if raw_txt:
-                            text_parts.append(raw_txt)
-                    else:
-                        try:
-                            async for chunk in runnable.astream(lc_messages):
-                                if ttft_ms is None:
-                                    ttft_ms = int((time.monotonic() - t0) * 1000)
-                                if isinstance(chunk, AIMessageChunk):
-                                    chunk_agg = chunk if chunk_agg is None else (chunk_agg + chunk)
-                                delta_txt = _extract_text_from_content(getattr(chunk, "content", ""))
-                                if not delta_txt:
-                                    continue
-                                text_parts.append(delta_txt)
-                                stream_buf += delta_txt
+                    # Every provider streams, tools included (Cloudflare too: chunks arrive incrementally). Non-streaming is
+                    # only for models the catalog marks as unable to stream, and a failed stream retries via ainvoke below.
+                    use_invoke_only = caps.get("supports_streaming") is False
+                    source = _single(runnable.ainvoke(lc_messages)) if use_invoke_only else runnable.astream(lc_messages)
+                    try:
+                        async for chunk, waited in _heartbeat(source, t0):
+                            if chunk is None:  # silence: the model is reasoning or still generating tool-call arguments
+                                yield StreamChunk(type="thinking", progress={"seconds": waited})
+                                continue
+                            if use_invoke_only:
+                                final_msg = chunk
+                                ttft_ms = int((time.monotonic() - t0) * 1000)
+                                raw_txt = _extract_text_from_content(getattr(final_msg, "content", ""))
+                                if raw_txt:
+                                    text_parts.append(raw_txt)
+                                continue
+                            if ttft_ms is None:
+                                ttft_ms = int((time.monotonic() - t0) * 1000)
+                            if isinstance(chunk, AIMessageChunk):
+                                chunk_agg = chunk if chunk_agg is None else (chunk_agg + chunk)
+                                for tcc in getattr(chunk, "tool_call_chunks", None) or []:
+                                    slot = tool_progress.setdefault(tcc.get("index") or 0, {"name": "", "chars": 0})
+                                    slot["name"] = slot["name"] or (tcc.get("name") or "")
+                                    slot["chars"] += len(tcc.get("args") or "")
+                                written = sum(v["chars"] for v in tool_progress.values())
+                                if tool_progress and written - last_progress >= 1500:  # a long write: show it is alive
+                                    last_progress = written
+                                    yield StreamChunk(type="tool_progress", progress={
+                                        "name": next((v["name"] for v in tool_progress.values() if v["name"]), ""), "chars": written})
+                            delta_txt = _extract_text_from_content(getattr(chunk, "content", ""))
+                            if not delta_txt:
+                                continue
+                            text_parts.append(delta_txt)
+                            stream_buf += delta_txt
 
-                                # Suppress raw <tool_call>...</tool_call> markup from streaming visibly to UI
-                                if not in_markup_tool_call:
-                                    tag_pos = stream_buf.find("<tool_call>")
-                                    if tag_pos >= 0:
-                                        prefix = stream_buf[:tag_pos]
-                                        if prefix:
-                                            emitted_visible_text = True
-                                            yield StreamChunk(type="text_delta", text=prefix)
-                                        stream_buf = stream_buf[tag_pos:]
-                                        in_markup_tool_call = True
-                                    elif "<" in stream_buf[-12:]:
-                                        # Hold short trailing '<' fragment in case '<tool_call>' spans chunk boundary
-                                        lt = stream_buf.rfind("<")
-                                        safe = stream_buf[:lt]
-                                        if safe:
-                                            emitted_visible_text = True
-                                            yield StreamChunk(type="text_delta", text=safe)
-                                        stream_buf = stream_buf[lt:]
-                                    else:
+                            # Suppress raw <tool_call>...</tool_call> markup from streaming visibly to UI
+                            if not in_markup_tool_call:
+                                tag_pos = stream_buf.find("<tool_call>")
+                                if tag_pos >= 0:
+                                    prefix = stream_buf[:tag_pos]
+                                    if prefix:
                                         emitted_visible_text = True
-                                        yield StreamChunk(type="text_delta", text=stream_buf)
-                                        stream_buf = ""
+                                        yield StreamChunk(type="text_delta", text=prefix)
+                                    stream_buf = stream_buf[tag_pos:]
+                                    in_markup_tool_call = True
+                                elif "<" in stream_buf[-12:]:
+                                    # Hold short trailing '<' fragment in case '<tool_call>' spans chunk boundary
+                                    lt = stream_buf.rfind("<")
+                                    safe = stream_buf[:lt]
+                                    if safe:
+                                        emitted_visible_text = True
+                                        yield StreamChunk(type="text_delta", text=safe)
+                                    stream_buf = stream_buf[lt:]
                                 else:
-                                    if "</tool_call>" in stream_buf:
-                                        end_pos = stream_buf.rfind("</tool_call>") + len("</tool_call>")
-                                        stream_buf = stream_buf[end_pos:]
-                                        in_markup_tool_call = False
-                        except Exception as stream_exc:
-                            # If streaming with tools failed before emitting output, retry once via ainvoke
-                            if norm_tools and not emitted_visible_text and _classify_error(stream_exc) == "fatal":
-                                logger.debug("%s astream with tools fell back to ainvoke: %s", cand_prov, stream_exc)
-                                text_parts.clear()
-                                stream_buf = ""
-                                chunk_agg = None
-                                final_msg = await runnable.ainvoke(lc_messages)
+                                    emitted_visible_text = True
+                                    yield StreamChunk(type="text_delta", text=stream_buf)
+                                    stream_buf = ""
                             else:
-                                raise
+                                if "</tool_call>" in stream_buf:
+                                    end_pos = stream_buf.rfind("</tool_call>") + len("</tool_call>")
+                                    stream_buf = stream_buf[end_pos:]
+                                    in_markup_tool_call = False
+                    except Exception as stream_exc:
+                        # If streaming with tools failed before emitting output, retry once via ainvoke
+                        if norm_tools and not use_invoke_only and not emitted_visible_text and _classify_error(stream_exc) == "fatal":
+                            logger.debug("%s astream with tools fell back to ainvoke: %s", cand_prov, stream_exc)
+                            text_parts.clear()
+                            stream_buf = ""
+                            chunk_agg = None
+                            use_invoke_only = True  # the reply below is delivered whole, not streamed
+                            async for final_msg, waited in _heartbeat(_single(runnable.ainvoke(lc_messages)), t0):
+                                if final_msg is None:
+                                    yield StreamChunk(type="thinking", progress={"seconds": waited})
+                                    continue
+                                raw_txt = _extract_text_from_content(getattr(final_msg, "content", ""))
+                                if raw_txt:
+                                    text_parts.append(raw_txt)
+                        else:
+                            raise
 
                     full_text = "".join(text_parts)
                     msg_obj = final_msg or chunk_agg
@@ -853,6 +955,9 @@ class LumiaLLMBridge(LLMProvider):
 
                     latency_ms = int((time.monotonic() - t0) * 1000)
                     in_tok, out_tok, tot_tok = _extract_usage_tokens(msg_obj, messages, full_text)
+                    yield StreamChunk(type="usage", usage={
+                        "input_tokens": in_tok, "output_tokens": out_tok, "total_tokens": tot_tok,
+                        "provider": cand_prov, "model": cand_model, "estimated": not bool(getattr(msg_obj, "usage_metadata", None))})
                     await mgr.report_success(cand_prov, api_key, tokens_used=tot_tok, latency_ms=latency_ms, lease_id=lease_id)
 
                     endpoint_id = f"{cand_prov}::{cand_model}"
@@ -885,6 +990,7 @@ class LumiaLLMBridge(LLMProvider):
                 except Exception as exc:
                     err_class = _classify_error(exc)
                     safe_err = _scrub_key(str(exc), api_key)
+                    last_error = llm_error_from(exc, err_class, safe_err[:300])
                     latency_ms = int((time.monotonic() - t0) * 1000)
 
                     exc_headers = getattr(exc, "headers", None) or getattr(getattr(exc, "response", None), "headers", None)
@@ -893,9 +999,9 @@ class LumiaLLMBridge(LLMProvider):
 
                     if emitted_visible_text:
                         await mgr.release_lease(cand_prov, api_key, lease_id)
-                        yield StreamChunk(type="text_delta", text=f"\n\n⚠️ **Stream interrupted ({cand_prov})**: {safe_err[:200]}")
-                        yield StreamChunk(type="finish", finish_reason="error")
-                        return
+                        err = llm_error_from(exc, err_class, f"Stream interrupted ({cand_prov}): {safe_err[:200]}")
+                        err.partial = True  # visible text already went out: the caller must not blindly retry
+                        raise err from None
 
                     if err_class == "rate_limit" and rate_limit_rotations < max_rotations:
                         retry_after = _extract_retry_after(exc)
@@ -926,7 +1032,7 @@ class LumiaLLMBridge(LLMProvider):
                         last_error_msg = f"Model '{cand_model}' on {cand_prov} does not support native tools: {safe_err[:180]}"
                         break
 
-                    if err_class in ("timeout", "connection") and transient_retries < 1:
+                    if err_class in ("timeout", "connection", "bad_tool_call") and transient_retries < 2:
                         await mgr.release_lease(cand_prov, api_key, lease_id)
                         transient_retries += 1
                         await asyncio.sleep(0.4)
@@ -956,11 +1062,11 @@ class LumiaLLMBridge(LLMProvider):
             trail=trail,
             error_type=last_error_msg[:120],
         )
-        yield StreamChunk(
-            type="text_delta",
-            text=f"⚠️ **LLM Request Failed**\n\n{last_error_msg or 'All configured keys and fallback models failed.'}",
-        )
-        yield StreamChunk(type="finish", finish_reason="error")
+        if last_error is None:
+            last_error = LlmError("overloaded", last_error_msg or "All configured keys and fallback models failed.")
+        elif last_error_msg:
+            last_error.args = (last_error_msg,)
+        raise last_error
 
     async def _record_trace(
         self,

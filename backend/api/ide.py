@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from api.auth import current_user, get_ctx, ws_user
+from runtime import gitops
 from runtime.context import RuntimeContext
 from runtime.sandbox import (IGNORED, TEMPLATES, SandboxBackend, SandboxPathError, SandboxUnavailable,
                              clean_path, snapshot_entries)
@@ -38,6 +39,10 @@ class FsOp(BaseModel):
     op: Literal["mkdir", "rename", "delete"]
     path: str = Field(min_length=1, max_length=500)
     new_path: Optional[str] = None
+
+
+class RestoreBody(BaseModel):
+    commit: str = Field(min_length=4, max_length=40)
 
 
 class RunCommand(BaseModel):
@@ -206,6 +211,64 @@ async def run_command(project_id: str, body: RunCommand, user: dict = Depends(cu
         raise _fs_error(exc)
     bus.publish(project_id, {"type": "fs_changed"})  # a command may have created/removed files
     return result.to_dict()
+
+
+# -- git checkpoints: one commit per agent turn (Cursor-style history and undo) --------------------------------
+def _git_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, gitops.GitError):
+        return HTTPException(400, str(exc))
+    return _fs_error(exc)
+
+
+@router.get("/projects/{project_id}/history")
+async def history(project_id: str, limit: int = Query(30, ge=1, le=100), user: dict = Depends(current_user),
+                  ctx: RuntimeContext = Depends(get_ctx)):
+    backend = await live_backend(ctx, user, project_id)
+    try:
+        return {"checkpoints": await gitops.log(backend, limit)}
+    except Exception as exc:
+        raise _git_error(exc)
+
+
+@router.get("/projects/{project_id}/diff")
+async def working_diff(project_id: str, user: dict = Depends(current_user), ctx: RuntimeContext = Depends(get_ctx)):
+    """Uncommitted changes since the last checkpoint."""
+    backend = await live_backend(ctx, user, project_id)
+    try:
+        return await gitops.working_diff(backend)
+    except Exception as exc:
+        raise _git_error(exc)
+
+
+@router.get("/projects/{project_id}/history/{commit}/diff")
+async def checkpoint_diff(project_id: str, commit: str, user: dict = Depends(current_user),
+                          ctx: RuntimeContext = Depends(get_ctx)):
+    backend = await live_backend(ctx, user, project_id)
+    try:
+        return await gitops.diff(backend, commit)
+    except Exception as exc:
+        raise _git_error(exc)
+
+
+@router.post("/projects/{project_id}/restore")
+async def restore_checkpoint(project_id: str, body: RestoreBody, user: dict = Depends(current_user),
+                             ctx: RuntimeContext = Depends(get_ctx)):
+    """Make the project match a checkpoint. Recorded as a NEW commit, so restoring can itself be undone."""
+    backend = await live_backend(ctx, user, project_id)
+    try:
+        head = await gitops.restore(backend, body.commit)
+        try:
+            present = set(await backend.walk())
+            for snap in await ctx.data.list_snapshots(project_id):  # files that did not exist at that checkpoint
+                if snap["path"] not in present:
+                    await ctx.data.delete_snapshots(project_id, snap["path"])
+            await ctx.sandbox.sync_snapshot(project_id, backend)
+        except Exception:
+            logger.warning("snapshot sync after restore failed for %s", project_id)
+    except Exception as exc:
+        raise _git_error(exc)
+    ctx.sandbox.bus.publish(project_id, {"type": "fs_changed"})
+    return {"restored": body.commit, "head": head}
 
 
 @router.get("/projects/{project_id}/preview")

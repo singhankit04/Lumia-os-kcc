@@ -24,6 +24,7 @@ import {
 import { useState } from "react";
 import { useOS } from "@/hooks/useOS";
 import { APPS, resolveAppId } from "@/lib/apps";
+import { describeConnectorTool } from "@/lib/connectors";
 import { requestOpenProject } from "@/lib/handoff";
 import type { MessagePart } from "@/lib/types";
 
@@ -64,6 +65,14 @@ const META: Record<string, Meta> = {
   run_command: { icon: Wrench, running: "Running a command", done: "Ran a command", hint: (a) => str(a.command) },
   install_packages: { icon: Wrench, running: "Installing packages", done: "Installed packages", hint: (a) => str(a.packages) },
   start_server: { icon: PlayCircle, running: "Starting the server", done: "Started the server", hint: (a) => str(a.command) },
+  write_files: { icon: FilePen, running: "Writing files", done: "Wrote files", hint: (a) => (Array.isArray(a.files) ? a.files.map((f: { path?: string }) => f.path).join(", ") : "") },
+  search_code: { icon: Search, running: "Searching the code", done: "Searched the code", hint: (a) => str(a.pattern) },
+  list_tree: { icon: FolderTree, running: "Listing the project", done: "Listed the project", hint: (a) => str(a.path) || "/" },
+  check_url: { icon: Globe, running: "Checking the server", done: "Checked the server", hint: (a) => `:${str(a.port)}${str(a.path)}` },
+  verify_page: { icon: Globe, running: "Testing the page in a browser", done: "Tested the page in a browser", hint: (a) => `:${str(a.port)}${str(a.path)}` },
+  get_logs: { icon: Wrench, running: "Reading logs", done: "Read logs" },
+  delete_path: { icon: FilePen, running: "Deleting", done: "Deleted", hint: (a) => str(a.path) },
+  todo_write: { icon: CircleCheck, running: "Updating the plan", done: "Updated the plan", hint: (a) => (Array.isArray(a.todos) ? `${a.todos.length} tasks` : "") },
   generate_image: { icon: ImagePlus, running: "Generating an image", done: "Generated an image", hint: (a) => str(a.prompt) },
 };
 
@@ -104,8 +113,10 @@ export function ToolCard({ tool }: { tool: Tool }) {
   const meta = META[tool.name];
   const Icon = meta?.icon ?? Wrench;
   const args = (tool.args && typeof tool.args === "object" ? tool.args : {}) as Record<string, unknown>;
-  const title = meta ? (tool.status === "running" ? meta.running : meta.done) : humanize(tool.name);
-  const hint = meta?.hint?.(args) ?? "";
+  // Connector tools (gmail_search, notion_create_page ...) read as "Searched Gmail" with a result count.
+  const connectorInfo = meta ? null : describeConnectorTool(tool.name, tool.status, tool.result);
+  const title = meta ? (tool.status === "running" ? meta.running : meta.done) : (connectorInfo?.title ?? humanize(tool.name));
+  const hint = meta?.hint?.(args) ?? connectorInfo?.summary ?? "";
 
   // Project-producing tools get an "Open" action that jumps to the app.
   const result = jsonOf(tool.result);

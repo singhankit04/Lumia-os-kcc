@@ -1,3 +1,5 @@
+import type { MotionSpec, TemplateParams } from "./motion-engine";
+
 /* Timeline document: mirrors backend/runtime/timeline.py field for field (docs/prd2.md §5.3).
    This file is type-only so the Remotion composition and the render-service can import it. */
 
@@ -97,7 +99,15 @@ export interface ShapeItem extends Base {
   height: number;
 }
 
-export type Item = VideoItem | AudioItem | ImageItem | TextItem | CaptionItem | ShapeItem;
+/** Motion graphics: a MotionSpec (components with keyframes/effects) or a template reference, evaluated per frame. */
+export interface MotionItem extends Base {
+  type: "motion";
+  motion: MotionSpec;
+  templateId?: string | null;
+  params?: TemplateParams | null;
+}
+
+export type Item = VideoItem | AudioItem | ImageItem | TextItem | CaptionItem | ShapeItem | MotionItem;
 export type ItemType = Item["type"];
 export type TrackKind = ItemType;
 

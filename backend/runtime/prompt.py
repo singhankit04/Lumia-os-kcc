@@ -13,7 +13,9 @@ class PromptSection:
 
 
 class PromptAssembler:
-    """Modular system prompt compiler inspired by DeepSeek Harness SystemPromptService."""
+    """Modular system prompt compiler inspired by DeepSeek Harness SystemPromptService.
+
+    The date (not the time) is used so the prompt prefix stays identical for a whole day: providers cache on it."""
 
     def __init__(self) -> None:
         self._sections: Dict[str, PromptSection] = {}
@@ -23,7 +25,7 @@ class PromptAssembler:
                 name="environment",
                 priority=10,
                 content=lambda: (
-                    f"Current System Time (UTC): {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"Current System Time (UTC): {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')}\n"
                     f"Operating System Environment: Lumia OS Web AI Desktop Runtime"
                 ),
             )

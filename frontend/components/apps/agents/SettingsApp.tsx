@@ -1,22 +1,27 @@
 "use client";
 
 import clsx from "clsx";
-import { Cpu, Droplets, Info, LoaderCircle, LogOut, Palette, RefreshCw, User as UserIcon, type LucideIcon } from "lucide-react";
+import { Cable, Cpu, Droplets, Info, LoaderCircle, LogOut, Palette, Plug, RefreshCw, User as UserIcon, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAuth } from "@/hooks/useAuth";
 import { useLLMCatalog } from "@/hooks/useLLMCatalog";
 import { useOS } from "@/hooks/useOS";
-import { api, audioApi } from "@/lib/api";
-import type { AudioSelectionDoc, CredentialSource, KeyProvider, LLMProviderId, ThemePref, WallpaperPref, WhisperModelDoc } from "@/lib/types";
+import { api, audioApi, usageApi } from "@/lib/api";
+import { onSettingsRequest, takePendingSettings } from "@/lib/handoff";
+import type { AudioSelectionDoc, CredentialSource, KeyProvider, LLMProviderId, ThemePref, UsageSummary, WallpaperPref, WhisperModelDoc } from "@/lib/types";
+import Directory, { type DirectoryRequest } from "../../connectors/Directory";
 import KeysForm from "../../keys/KeysForm";
 import { PillSlider } from "../../ui";
+import EverywhereTab from "./EverywhereTab";
 import { ErrorRow, Skeleton } from "./shared";
 
-type Tab = "account" | "appearance" | "models" | "about";
+type Tab = "account" | "appearance" | "models" | "connectors" | "everywhere" | "about";
 const TABS: { id: Tab; label: string; icon: LucideIcon }[] = [
   { id: "account", label: "Account", icon: UserIcon },
   { id: "appearance", label: "Appearance", icon: Palette },
   { id: "models", label: "Models", icon: Cpu },
+  { id: "connectors", label: "Connectors", icon: Plug },
+  { id: "everywhere", label: "Lumia everywhere", icon: Cable },
   { id: "about", label: "About", icon: Info },
 ];
 
@@ -928,10 +933,62 @@ function ServerDefaultSection() {
   );
 }
 
+const nf = new Intl.NumberFormat("en-US");
+
+/** Token usage from `GET /api/usage`: today against the daily budget (when one is set), and the last days. */
+function UsageSection() {
+  const [usage, setUsage] = useState<UsageSummary | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    usageApi
+      .get(14)
+      .then((u) => live && setUsage(u))
+      .catch(() => live && setError("Could not load usage."));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const today = usage?.today;
+  const pct = usage && usage.daily_budget > 0 && today ? Math.min(100, Math.round((today.total_tokens / usage.daily_budget) * 100)) : null;
+  return (
+    <Section title="Usage" hint="AI tokens used by your agents. The daily count resets at 00:00 UTC.">
+      {error && <p role="alert" className="text-[12.5px] text-danger">{error}</p>}
+      {!usage && !error && <Skeleton className="h-16 rounded-[14px]" />}
+      {usage && today && (
+        <>
+          <Row label="Today">{nf.format(today.total_tokens)} tokens · {nf.format(today.requests)} requests</Row>
+          <Row label="Input / output">{nf.format(today.input_tokens)} / {nf.format(today.output_tokens)}</Row>
+          <Row label="Daily budget">{usage.daily_budget > 0 ? `${nf.format(usage.daily_budget)} (${nf.format(usage.remaining ?? 0)} left)` : "Unlimited"}</Row>
+          {pct !== null && (
+            <div role="progressbar" aria-label="Daily budget used" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--glass-control)]">
+              <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
+            </div>
+          )}
+          {usage.days.length > 0 && (
+            <details className="mt-3 text-[12.5px]">
+              <summary className="cursor-pointer text-fg-2">Recent days</summary>
+              <ul className="mt-1.5 space-y-1">
+                {usage.days.map((d) => (
+                  <li key={d.day} className="flex justify-between gap-4">
+                    <span className="text-fg-2">{d.day}</span>
+                    <span className="tnum">{nf.format(d.total_tokens)} tokens</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </>
+      )}
+    </Section>
+  );
+}
+
 function ModelsTab() {
   const { user } = useAuth();
   return (
     <>
+      <UsageSection />
       <UserModelSelectionSection />
       <WhisperVoiceSection />
       <Section title="Your API keys (optional)" hint="Add one or more API keys per provider for automatic rotation. Without your own key, Lumia uses its rotated server pool.">
@@ -998,6 +1055,26 @@ function AboutTab() {
 
 export default function SettingsApp() {
   const [tab, setTab] = useState<Tab>("account");
+  const [request, setRequest] = useState<DirectoryRequest | null>(null);
+
+  // Deep links (Spotlight "connect notion", Inbox notices) open the Connectors tab.
+  useEffect(() => {
+    let nonce = 0;
+    const apply = (r: { tab: "connectors"; connect?: string; connection?: string }) => {
+      setTab(r.tab);
+      setRequest({ ...r, nonce: ++nonce });
+    };
+    const t = setTimeout(() => {
+      const pending = takePendingSettings();
+      if (pending) apply(pending);
+    }, 0);
+    const off = onSettingsRequest(apply);
+    return () => {
+      clearTimeout(t);
+      off();
+    };
+  }, []);
+
   return (
     <div className="flex h-full min-h-0 max-[640px]:flex-col">
       <nav aria-label="Settings" className="flex w-[180px] shrink-0 flex-col gap-0.5 border-r border-[var(--edge)] p-2.5 max-[640px]:w-full max-[640px]:flex-row max-[640px]:overflow-x-auto max-[640px]:border-r-0 max-[640px]:border-b">
@@ -1017,6 +1094,8 @@ export default function SettingsApp() {
         {tab === "account" && <AccountTab />}
         {tab === "appearance" && <AppearanceTab />}
         {tab === "models" && <ModelsTab />}
+        {tab === "connectors" && <Directory request={request} />}
+        {tab === "everywhere" && <EverywhereTab />}
         {tab === "about" && <AboutTab />}
       </div>
     </div>

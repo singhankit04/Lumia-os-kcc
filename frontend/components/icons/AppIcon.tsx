@@ -160,6 +160,16 @@ const GLYPHS: Record<AppId, () => ReactNode> = {
       <path d={star(77, 68, 6)} fill={W} fillOpacity="0.8" />
     </>
   ),
+  // A flow: a trigger bolt feeding two steps.
+  automation: () => (
+    <>
+      <path d="M34 50H48C58 50 56 31 66 31M48 50C58 50 56 69 66 69" fill="none" stroke={W} strokeOpacity="0.85" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="28" cy="50" r="13" fill={AMBER} />
+      <path d="M31 40L24 52H29.5L27 61L35 48H29.5Z" fill="#5A3A08" fillOpacity="0.8" />
+      <rect x="62" y="22" width="20" height="18" rx="5" fill={W} />
+      <rect x="62" y="60" width="20" height="18" rx="5" fill={W} />
+    </>
+  ),
   // The gear, with a Lumen hub.
   settings: () => (
     <>

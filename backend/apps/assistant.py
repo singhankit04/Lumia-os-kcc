@@ -155,6 +155,33 @@ def assistant_tools(tc: ToolContext) -> List[ToolDefinition]:
     return memory_tools(tc) + project_tools(tc) + delegation_tools(tc) + open_page + os_command_tools(tc) + media_tools(tc) + browser_tools(tc)
 
 
+MAX_CONNECTIONS_IN_PROMPT = 12
+
+
+async def assistant_context(tc: ToolContext) -> str:
+    """Short list of the user's connected accounts so the Assistant knows what it can reach (cached per turn)."""
+    if "connections_block" in tc.cache:
+        return tc.cache["connections_block"]
+    block = ""
+    svc = tc.services
+    if getattr(svc, "connectors", None) is not None:
+        try:
+            conns = await svc.connectors.store.list(tc.user_id)
+        except Exception:
+            conns = []
+        if conns:
+            lines = [f"- {c.label or c.connector} ({c.connector}{'' if c.status == 'active' else ', ' + str(c.status)})"
+                     for c in conns[:MAX_CONNECTIONS_IN_PROMPT]]
+            more = len(conns) - MAX_CONNECTIONS_IN_PROMPT
+            block = ("Connected accounts (their tools appear in your tool list when relevant; reading is fine, ask before "
+                     "sending, writing or deleting anything; a connection that is not 'active' needs the user to reconnect "
+                     "it in the Connectors app):\n" + "\n".join(lines) + (f"\n- ...and {more} more" if more > 0 else "")
+                     + "\nFor recurring or multi-step automations over these accounts, hand the request to the 'automation' "
+                     "app with delegate_to_app instead of doing it by hand.")
+    tc.cache["connections_block"] = block
+    return block
+
+
 ASSISTANT_APP = AppDefinition(
     app_id="assistant",
     name="Lumia Assistant",
@@ -162,6 +189,8 @@ ASSISTANT_APP = AppDefinition(
     description="Your primary AI companion in Lumia OS: memory, web search and delegation to every app",
     color="#D6A12B",
     max_steps=12,
+    connectors="all",
+    context_provider=assistant_context,
     system_prompt=(
         "You are Lumia, one specific person's long-term AI companion inside Lumia OS (a web AI operating system whose "
         "apps are specialist agents). You are not a generic chatbot: you know this user. The section 'About this user' "
@@ -185,7 +214,8 @@ ASSISTANT_APP = AppDefinition(
         "1. Use tools for anything real-time or factual (time, math, web search); never fabricate tool results.\n"
         "2. Personalization: your memory is injected every turn; use it, and keep it accurate.\n"
         "3. Delegation: for big jobs hand work to a specialist with delegate_to_app (ide, video, research, data, "
-        "docs, designer, browser, files). IDE and video need a project: create one with create_ide_project / "
+        "docs, designer, browser, files, automation). Use 'automation' for workflows that run on a schedule or trigger "
+        "(it builds and tests them with the user's connected accounts). IDE and video need a project: create one with create_ide_project / "
         "create_video_project and pass its id as project_id.\n"
         "4. OS control: when the user asks you to control the desktop (open, close, minimize, zoom or focus an app, "
         "switch theme or wallpaper, show the desktop, search with Spotlight), including spoken commands, call "
@@ -211,7 +241,7 @@ ASSISTANT_APP = AppDefinition(
                        calculate, True),
         ToolDefinition("web_search", "Search the web for up-to-date information. Returns title, url and snippet.",
                        {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
-                       search, True),
+                       search, True, untrusted=True, source="web_search"),
         ToolDefinition("open_app", "Look up another Lumia OS app by name.",
                        {"type": "object", "properties": {"app_name": {"type": "string"}}, "required": ["app_name"]},
                        open_app, True),

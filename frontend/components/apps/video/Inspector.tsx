@@ -1,96 +1,16 @@
 "use client";
 
 import { Captions, LoaderCircle } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { api } from "@/lib/api";
 import { ASPECT_LABELS } from "@/lib/video/helpers";
 import { addItem, findItem, makeCaption, setCanvas, updateItem } from "@/lib/video/ops";
 import type { Caption, Item, Transition, TransitionType } from "@/lib/video/types";
+import { Color, Num, Pick, Row, Section, Slide } from "./fields";
+import MotionInspector from "./motion/MotionInspector";
 import { useTimelineStore } from "./useTimelineStore";
 
 const ASPECTS: Record<string, [number, number]> = { "16:9": [1920, 1080], "9:16": [1080, 1920], "1:1": [1080, 1080], "4:5": [1080, 1350] };
-const FIELD = "control h-8 w-full rounded-[10px] px-2.5 text-[12.5px] outline-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--ring)]";
-
-function Row({ label, children, htmlFor }: { label: string; children: ReactNode; htmlFor?: string }) {
-  return (
-    <div className="grid grid-cols-[84px_1fr] items-center gap-2">
-      <label htmlFor={htmlFor} className="text-[12px] text-fg-2">
-        {label}
-      </label>
-      <div>{children}</div>
-    </div>
-  );
-}
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="space-y-2.5 border-b border-[var(--edge)] px-3 py-3 last:border-0">
-      <h3 className="text-[12px] font-semibold text-fg-2">{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function Num({ label, value, onChange, step = 1, min, max }: { label: string; value: number; onChange: (v: number) => void; step?: number; min?: number; max?: number }) {
-  const id = useId();
-  return (
-    <Row label={label} htmlFor={id}>
-      <input
-        id={id}
-        type="number"
-        className={`${FIELD} tnum`}
-        value={Number.isFinite(value) ? Math.round(value * 1000) / 1000 : 0}
-        step={step}
-        min={min}
-        max={max}
-        onChange={(e) => {
-          const v = Number(e.target.value);
-          if (Number.isFinite(v)) onChange(min !== undefined ? Math.max(min, v) : v);
-        }}
-      />
-    </Row>
-  );
-}
-
-function Slide({ label, value, onChange, min, max, step }: { label: string; value: number; onChange: (v: number) => void; min: number; max: number; step: number }) {
-  const id = useId();
-  return (
-    <Row label={label} htmlFor={id}>
-      <div className="flex items-center gap-2">
-        <input id={id} type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-full accent-[var(--accent)]" />
-        <span className="tnum w-9 shrink-0 text-right text-[11.5px] text-fg-2">{Math.round(value * 100) / 100}</span>
-      </div>
-    </Row>
-  );
-}
-
-function Pick<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { id: T; label: string }[]; onChange: (v: T) => void }) {
-  const id = useId();
-  return (
-    <Row label={label} htmlFor={id}>
-      <select id={id} className={FIELD} value={value} onChange={(e) => onChange(e.target.value as T)}>
-        {options.map((o) => (
-          <option key={o.id} value={o.id}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </Row>
-  );
-}
-
-function Color({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  const id = useId();
-  return (
-    <Row label={label} htmlFor={id}>
-      <div className="flex items-center gap-2">
-        <input id={id} type="color" value={/^#[0-9a-f]{6}$/i.test(value) ? value : "#ffffff"} onChange={(e) => onChange(e.target.value)} className="h-8 w-10 cursor-pointer rounded-[8px] bg-transparent" />
-        <span className="tnum text-[12px] text-fg-2">{value}</span>
-      </div>
-    </Row>
-  );
-}
-
 const TR_OPTS: { id: TransitionType | "none"; label: string }[] = [
   { id: "none", label: "None" },
   { id: "fade", label: "Fade" },
@@ -253,6 +173,8 @@ export default function Inspector() {
           <Num label="Y (px)" value={item.y} onChange={(v) => patch({ y: v }, "y")} />
         </Section>
       )}
+
+      {item.type === "motion" && <MotionInspector item={item} />}
 
       {item.type === "caption" && (
         <Section title="Captions">

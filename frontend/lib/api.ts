@@ -1,5 +1,13 @@
+import { normalizeActivity, normalizeCatalog, normalizeConnection, normalizeInbox, normalizeMcpAdd, normalizeRefresh, normalizeStart, unwrapList } from "./connectors";
 import type {
+  ApprovalDecision,
   AudioSelectionDoc,
+  ConnectionDoc,
+  ConnectorDoc,
+  InboxDoc,
+  SessionPermission,
+  ToolPolicy,
+  UsageSummary,
   CredentialSource,
   KeyProvider,
   LLMModelDoc,
@@ -141,6 +149,10 @@ export const sessionsApi = {
   setModel: (id: string, provider: string, model: string) =>
     api.patch<{ session_id: string; provider: string; model: string }>(`/api/sessions/${id}/model`, { provider, model }),
   remove: (id: string) => api.del<{ deleted: boolean }>(`/api/sessions/${id}`),
+  /** Stop the running turn (model stream or tool); the turn ends with reason `cancelled`. */
+  cancel: (id: string) => api.post<{ session_id: string; cancelled: boolean }>(`/api/sessions/${id}/cancel`),
+  setPermissions: (id: string, permissions: SessionPermission) =>
+    api.patch<{ session_id: string; permissions: SessionPermission }>(`/api/sessions/${id}/permissions`, { permissions }),
 };
 
 /* ── Dynamic LLM Catalog & Selection ──────────────────────────────────────── */
@@ -189,6 +201,102 @@ export const audioApi = {
     if (!res.ok) throw new ApiError(res.status, res.statusText || "Speech unavailable");
     return res.blob();
   },
+};
+
+/* ── Connectors, approvals, inbox (backend/connector/api.py, mcp.py, api/sessions.py) ─ */
+
+export interface ConnectionPatch {
+  label?: string;
+  enabled?: boolean;
+  /** Per-tool overrides; the backend keeps `enabled` and `policy` (auto | ask | off). */
+  tools?: Record<string, { enabled?: boolean; policy?: ToolPolicy }>;
+}
+
+const missing = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 501);
+const enc = encodeURIComponent;
+
+export const connectorsApi = {
+  /** Catalog (`connectors` + one-click MCP `presets`) with the user's connections folded in. */
+  catalog: async (): Promise<ConnectorDoc[]> => {
+    try {
+      return normalizeCatalog(await api.get<unknown>("/api/connectors"));
+    } catch (e) {
+      if (missing(e)) return [];
+      throw e;
+    }
+  },
+  connections: async (): Promise<ConnectionDoc[]> => {
+    try {
+      return unwrapList<unknown>(await api.get<unknown>("/api/connections"), "connections").map(normalizeConnection);
+    } catch (e) {
+      if (missing(e)) return [];
+      throw e;
+    }
+  },
+  get: async (id: string) => normalizeConnection(await api.get<unknown>(`/api/connections/${enc(id)}`)),
+  start: async (connector: string, body?: { connection_id?: string; redirect_after?: string }) =>
+    normalizeStart(await api.post<unknown>(`/api/connections/${enc(connector)}/start`, body)),
+  addMcp: async (body: {
+    url: string;
+    transport?: "auto" | "http" | "sse";
+    headers?: Record<string, string>;
+    client_id?: string;
+    client_secret?: string;
+    name?: string;
+    redirect_after?: string;
+  }) => normalizeMcpAdd(await api.post<unknown>("/api/connections/mcp", body)),
+  /** Re-authorise an MCP connection with the scopes the server asked for (step-up). */
+  stepUp: async (id: string, body?: { scopes?: string[]; redirect_after?: string }) =>
+    normalizeStart(await api.post<unknown>(`/api/connections/mcp/${enc(id)}/step-up`, body)),
+  /** Accept changed tool definitions (all, or the named server tools). */
+  approveChanges: (id: string, tools?: string[]) =>
+    api.post<{ approved: boolean; remaining: unknown[] }>(`/api/connections/mcp/${enc(id)}/approve-changes`, tools ? { tools } : {}),
+  prompts: (id: string) => api.get<{ prompts: { name: string; description?: string; arguments: { name: string; description?: string; required: boolean }[] }[] }>(`/api/connections/mcp/${enc(id)}/prompts`),
+  getPrompt: (id: string, name: string, args: Record<string, string>) =>
+    api.post<{ description?: string; messages: { role: string; text: string }[] }>(`/api/connections/mcp/${enc(id)}/prompts/${enc(name)}`, { arguments: args }),
+  resources: (id: string) => api.get<unknown>(`/api/connections/mcp/${enc(id)}/resources`),
+  readResource: (id: string, uri: string) => api.post<unknown>(`/api/connections/mcp/${enc(id)}/resources/read`, { uri }),
+  patch: async (id: string, body: ConnectionPatch) => normalizeConnection(await api.patch<unknown>(`/api/connections/${enc(id)}`, body)),
+  test: async (id: string) => {
+    const r = await api.post<{ ok: boolean; status?: string; detail?: string }>(`/api/connections/${enc(id)}/test`);
+    return { ok: r.ok, status: r.status, message: r.detail || undefined };
+  },
+  /** MCP only (other connectors have a fixed tool list and answer 501). */
+  refreshTools: async (id: string) => normalizeRefresh(await api.post<unknown>(`/api/connections/${enc(id)}/refresh-tools`)),
+  remove: (id: string) => api.del<{ ok: boolean }>(`/api/connections/${enc(id)}`),
+  activity: async (id: string, skip = 0, limit = 50) =>
+    normalizeActivity(await api.get<unknown>(`/api/connections/${enc(id)}/activity?limit=${limit}&skip=${skip}`), skip, limit),
+};
+
+export const approvalsApi = {
+  decide: (id: string, decision: ApprovalDecision) => api.post<{ approval_id: string; status: string }>(`/api/approvals/${enc(id)}`, { decision }),
+  /** Answer an MCP elicitation; `null` declines it. */
+  answer: (id: string, response: Record<string, string | number | boolean> | null) =>
+    api.post<{ ok: boolean }>(`/api/elicitations/${enc(id)}`, { response }),
+};
+
+export const inboxApi = {
+  /** Pending approvals + notifications from `/api/inbox`, and open MCP elicitations from `/api/elicitations`. */
+  list: async (): Promise<InboxDoc> => {
+    try {
+      const [inbox, asks] = await Promise.all([
+        api.get<unknown>("/api/inbox"),
+        api.get<unknown>("/api/elicitations").catch((e: unknown) => {
+          if (missing(e)) return null;
+          throw e;
+        }),
+      ]);
+      return normalizeInbox(inbox, asks);
+    } catch (e) {
+      if (missing(e)) return normalizeInbox(null);
+      throw e;
+    }
+  },
+  markRead: (id: string) => api.post<{ ok: boolean }>(`/api/notifications/${enc(id)}/read`),
+};
+
+export const usageApi = {
+  get: (days = 30) => api.get<UsageSummary>(`/api/usage?days=${days}`),
 };
 
 /**

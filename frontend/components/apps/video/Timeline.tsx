@@ -12,6 +12,7 @@ import {
   LockOpen,
   Music,
   Scissors,
+  Sparkles,
   Shapes,
   Trash2,
   Type,
@@ -20,6 +21,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { getTemplate } from "@/lib/video/motion-engine";
 import { KIND_INK, KIND_TONE, secondsToFrames } from "@/lib/video/helpers";
 import {
   duplicateItem,
@@ -50,6 +52,7 @@ const KIND_ICON: Record<ItemType, LucideIcon> = {
   text: Type,
   caption: Captions,
   shape: Shapes,
+  motion: Sparkles,
 };
 
 export const ASSET_DRAG_TYPE = "application/x-lumia-asset";
@@ -71,6 +74,8 @@ function clipLabel(item: Item, names: Record<string, string>): string {
       return item.text || "Text";
     case "caption":
       return "Captions";
+    case "motion":
+      return item.templateId ? (getTemplate(item.templateId)?.name ?? "Motion") : (item.motion.components[0]?.name ?? "Motion");
     case "shape":
       return item.shape === "circle" ? "Circle" : "Rectangle";
     default:

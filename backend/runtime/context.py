@@ -9,6 +9,7 @@ from llm.client_factory import LLMProvider, LumiaLLMBridge
 from llm.rotation import KeyManager, SUPPORTED_PROVIDERS, key_manager, normalize_provider, user_pools
 
 from .agent_runner import AgentRunner
+from .approvals import ApprovalBroker, UsageMeter
 from .audio import GroqWhisperService
 from .data import Data
 from .integrations import CodeRunner, MediaGenerator, RenderClient
@@ -44,6 +45,10 @@ class RuntimeContext:
     global_tools: Optional[Callable] = None
     user_keys: Optional[UserKeyStore] = None
     memory: Optional[Any] = None
+    connectors: Optional[Any] = None  # connector.ConnectorService
+    connector_tools: Optional[Callable] = None  # async (tool_ctx, app_def, user_message) -> list[ToolDefinition]
+    approvals: Optional[ApprovalBroker] = None
+    usage: Optional[UsageMeter] = None
     key_manager: KeyManager = field(default_factory=lambda: key_manager)
     _user_llms: dict = field(default_factory=dict)
     _user_whispers: dict = field(default_factory=dict)
@@ -193,6 +198,9 @@ class RuntimeContext:
         sel = stored.get("selection") or {}
 
         app_prov, app_model = parse_spec(spec_for(self.settings, app_id))
+        if (not isinstance(self.llm_provider, LumiaLLMBridge) and not override_provider and not override_model
+                and not stored.get("has_selection") and not stored.get("providers")):
+            return self.llm_provider, (app_model or None)  # injected provider (tests/embedding): keep the app-group model
         sel_prov = normalize_provider(sel.get("provider") or stored.get("active_provider") or "")
         sel_model = (sel.get("model") or "").strip()
         cred_source = (sel.get("credential_source") or "auto").strip().lower()

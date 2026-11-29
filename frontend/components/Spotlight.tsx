@@ -5,16 +5,18 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { sendAgentMessage } from "@/hooks/useAgentSession";
 import { useAuth } from "@/hooks/useAuth";
 import { useOS } from "@/hooks/useOS";
-import { api } from "@/lib/api";
+import { api, connectorsApi } from "@/lib/api";
 import { APPS, APP_ORDER } from "@/lib/apps";
-import { requestOpenProject } from "@/lib/handoff";
-import type { ThemePref, WallpaperPref } from "@/lib/types";
+import { searchApi } from "@/lib/lumiaApi";
+import { TYPE_ICON, TYPE_LABEL, TYPE_ORDER, dedupe, groupResults, shouldSearch, targetFor, type SearchResult } from "@/lib/search";
+import { requestAutomation, requestOpenProject, requestSettings } from "@/lib/handoff";
+import type { AppId, ConnectorDoc, ThemePref, WallpaperPref } from "@/lib/types";
 import { Icon } from "./icons/Icon";
 import { AppIcon, GlassLayer } from "./ui";
 
 interface Item {
   id: string;
-  section: "Applications" | "Projects" | "Documents" | "Actions" | "Ask";
+  section: string;
   label: string;
   sub?: string;
   icon: ReactNode;
@@ -47,7 +49,9 @@ function fuzzy(query: string, text: string): number | null {
 
 const THEME_CYCLE: ThemePref[] = ["auto", "light", "dark"];
 const WALLPAPER_CYCLE: WallpaperPref[] = ["auto", "obsidian", "dune", "ember"];
-const SECTIONS: Item["section"][] = ["Applications", "Projects", "Documents", "Actions", "Ask"];
+// Server (unified search) sections slot in right after Documents; Documents is shared with the local entries.
+const SERVER_SECTIONS: string[] = TYPE_ORDER.map((t) => TYPE_LABEL[t]).filter((l) => l !== "Documents");
+const SECTIONS: string[] = ["Applications", "Projects", "Documents", ...SERVER_SECTIONS, "Connectors", "Actions", "Ask"];
 
 function GlyphTile({ name }: { name: string }) {
   return (
@@ -64,6 +68,8 @@ function Palette_({ onClose }: { onClose: () => void }) {
   const [sel, setSel] = useState(0);
   const [projects, setProjects] = useState<{ app: "ide" | "video"; row: NamedRow }[]>([]);
   const [docs, setDocs] = useState<NamedRow[]>([]);
+  const [connectors, setConnectors] = useState<ConnectorDoc[]>([]);
+  const [remote, setRemote] = useState<SearchResult[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
 
@@ -91,6 +97,50 @@ function Palette_({ onClose }: { onClose: () => void }) {
       live = false;
     };
   }, []);
+
+  // Connector catalog for "connect notion". Offline or older backends just give no entries.
+  useEffect(() => {
+    let live = true;
+    connectorsApi.catalog().then(
+      (c) => live && setConnectors(c),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // Unified search (memory, docs, files, sessions, automations): debounced, stale requests aborted.
+  useEffect(() => {
+    const q = query.trim();
+    if (!shouldSearch(q)) return; // results are hidden below 2 characters (see items)
+    const ctl = new AbortController();
+    const t = setTimeout(() => {
+      searchApi.search(q, { limit: 8, signal: ctl.signal }).then(
+        (r) => !ctl.signal.aborted && setRemote(r.results),
+        () => {}, // aborted, offline or an older backend: local results still work
+      );
+    }, 200);
+    return () => {
+      clearTimeout(t);
+      ctl.abort();
+    };
+  }, [query]);
+
+  const openResult = (r: SearchResult) => {
+    const t = targetFor(r);
+    if (t.kind === "doc") {
+      requestOpenProject("docs", t.id);
+      launch("docs");
+    } else if (t.kind === "automation") {
+      requestAutomation({ workflow: t.id });
+      launch("automation");
+    } else if (t.kind === "app") {
+      launch(t.app as AppId);
+    } else {
+      window.open(t.url, "_blank", "noopener,noreferrer");
+    }
+  };
 
   const ask = (q: string) => {
     launch("assistant");
@@ -134,7 +184,42 @@ function Palette_({ onClose }: { onClose: () => void }) {
       }
       for (const d of docs) {
         const title = d.title ?? "Untitled";
-        push({ id: `doc:${d.id}`, section: "Documents", label: title, sub: "Document", icon: <GlyphTile name="file-text" />, run: () => launch("docs") }, title);
+        push({ id: `doc:${d.id}`, section: "Documents", label: title, sub: "Document", icon: <GlyphTile name="file-text" />, run: () => { requestOpenProject("docs", d.id); launch("docs"); } }, title);
+      }
+    }
+    const openConnectors = (req: { connect?: string; connection?: string } = {}) => {
+      requestSettings({ tab: "connectors", ...req });
+      launch("settings");
+    };
+    push(
+      {
+        id: "connectors",
+        section: "Connectors",
+        label: "Connectors",
+        sub: "Connect apps and MCP servers to Lumia",
+        icon: <GlyphTile name="plug" />,
+        run: () => openConnectors(),
+      },
+      "Connectors",
+      "Connect an app",
+      "integrations",
+      "MCP",
+    );
+    if (q) {
+      for (const c of connectors) {
+        const first = c.connections?.[0];
+        push(
+          {
+            id: `conn:${c.id}`,
+            section: "Connectors",
+            label: first ? `Manage ${c.name}` : `Connect ${c.name}`,
+            sub: c.description,
+            icon: <GlyphTile name="plug" />,
+            run: () => openConnectors(first ? { connection: first.id } : { connect: c.id }),
+          },
+          first ? `Manage ${c.name}` : `Connect ${c.name}`,
+          c.name,
+        );
       }
     }
     const theme = state.prefs.theme;
@@ -149,6 +234,27 @@ function Palette_({ onClose }: { onClose: () => void }) {
       push({ id: `act:${a.id}`, section: "Actions", label: a.label, icon: <GlyphTile name={a.icon} />, run: a.run }, a.label);
     }
 
+    if (q && shouldSearch(q)) {
+      const seen = new Set(scored.map((s) => s.item.id));
+      const fresh = dedupe(remote, seen);
+      let rank = 0;
+      for (const g of groupResults(fresh, 4)) {
+        for (const r of g.items) {
+          scored.push({
+            item: {
+              id: `srv:${r.type}:${r.id}`,
+              section: TYPE_LABEL[r.type],
+              label: r.title,
+              sub: r.snippet || undefined,
+              icon: <GlyphTile name={TYPE_ICON[r.type]} />,
+              run: () => openResult(r),
+            },
+            score: 1000 + rank++, // after any local match in the same section
+          });
+        }
+      }
+    }
+
     scored.sort((a, b) => SECTIONS.indexOf(a.item.section) - SECTIONS.indexOf(b.item.section) || a.score - b.score);
     const out = scored.map((s) => s.item).slice(0, 40);
     if (q) {
@@ -156,7 +262,7 @@ function Palette_({ onClose }: { onClose: () => void }) {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, projects, docs, state.prefs.theme, state.prefs.wallpaper, launch, setPref, resetLayout, logout]);
+  }, [query, projects, docs, connectors, remote, state.prefs.theme, state.prefs.wallpaper, launch, setPref, resetLayout, logout]);
 
   const active = Math.min(sel, items.length - 1);
   useEffect(() => {
@@ -191,7 +297,7 @@ function Palette_({ onClose }: { onClose: () => void }) {
     }
   };
 
-  let lastSection: Item["section"] | null = null;
+  let lastSection: string | null = null;
 
   return (
     <motion.div

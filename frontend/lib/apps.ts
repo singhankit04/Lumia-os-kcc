@@ -194,6 +194,22 @@ export const APPS: Record<AppId, AppMeta> = {
     placeholder: "Describe the app you want",
     suggestions: ["A pomodoro timer web app", "A markdown note-taking page"],
   },
+  automation: {
+    id: "automation",
+    name: "Automation",
+    short: "Automation",
+    description: "Build workflows by drawing or by talking, and run them on a schedule or on events.",
+    kind: "automation",
+    codicon: "zap",
+    tone: "oklch(0.68 0.16 48)",
+    glyph: "dark",
+    size: { w: 1180, h: 760 },
+    min: { w: 760, h: 500 },
+    dock: true,
+    emptyTitle: "What should run by itself?",
+    placeholder: "Describe the workflow you want",
+    suggestions: ["Every weekday at 8, brief me on my calendar and email", "Remind me every Friday 5pm to send the weekly report", "Watch a page and message me when the price drops"],
+  },
   settings: {
     id: "settings",
     name: "Settings",
@@ -230,6 +246,9 @@ export function resolveAppId(name: string): AppId | null {
     codegenerator: "codegen",
     systemsettings: "settings",
     lumiaassistant: "assistant",
+    workflows: "automation",
+    workflow: "automation",
+    automations: "automation",
   };
   if (alias[key]) return alias[key];
   return (APP_ORDER as string[]).includes(key) ? (key as AppId) : null;

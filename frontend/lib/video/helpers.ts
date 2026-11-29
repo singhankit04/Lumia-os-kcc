@@ -19,6 +19,7 @@ export const KIND_TONE: Record<ItemType, string> = {
   text: "oklch(0.76 0.15 82)",
   caption: "oklch(0.68 0.15 12)",
   shape: "oklch(0.74 0.13 45)",
+  motion: "oklch(0.72 0.13 305)",
 };
 
 /** Text on a clip: dark ink on light tones, white on graphite. */
@@ -29,6 +30,7 @@ export const KIND_INK: Record<ItemType, string> = {
   text: "var(--ink-1000)",
   caption: "var(--ink-1000)",
   shape: "var(--ink-1000)",
+  motion: "var(--ink-1000)",
 };
 
 export const ASPECT_LABELS: Record<string, string> = {

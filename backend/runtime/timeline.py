@@ -110,12 +110,25 @@ class ShapeItem(_Base):
     height: float = 200
 
 
+class MotionItem(_Base):
+    """Motion graphics evaluated per frame by video/src/motion (MotionComponent[] + effects, or a template reference).
+
+    ``motion`` is the MotionSpec: {"components": [...], "tokens": {...}, "artboard": {"width", "height"}}. Component
+    internals (keyframes, easing, masks, parenting...) are validated by the TypeScript engine, not here.
+    """
+
+    type: Literal["motion"] = "motion"
+    motion: Dict[str, Any] = Field(default_factory=lambda: {"components": []})
+    templateId: Optional[str] = None
+    params: Optional[Dict[str, Any]] = None
+
+
 Item = Annotated[
-    Union[VideoItem, AudioItem, ImageItem, TextItem, CaptionItem, ShapeItem], Field(discriminator="type")
+    Union[VideoItem, AudioItem, ImageItem, TextItem, CaptionItem, ShapeItem, MotionItem], Field(discriminator="type")
 ]
 _item_adapter: TypeAdapter = TypeAdapter(Item)
 
-TrackKind = Literal["video", "audio", "image", "text", "caption", "shape"]
+TrackKind = Literal["video", "audio", "image", "text", "caption", "shape", "motion"]
 
 
 class Track(BaseModel):
@@ -337,6 +350,17 @@ class Timeline(BaseModel):
                     row["text"] = it.text[:60]
                 elif it.type == "caption":
                     row["words"] = len(it.captions)
+                elif it.type == "motion":
+                    comps = it.motion.get("components") or []
+                    if it.templateId and not comps:
+                        row["template"] = it.templateId
+                        if it.params and it.params.get("text"):
+                            row["text"] = str(it.params["text"])[:60]
+                    else:
+                        row["components"] = len(comps)
+                        texts = [str((c.get("style") or {}).get("_content", ""))[:30] for c in comps if (c.get("style") or {}).get("_content")]
+                        if texts:
+                            row["text"] = " | ".join(texts[:3])[:60]
                 elif hasattr(it, "src"):
                     row["src"] = it.src[:40]
                 rows.append(row)

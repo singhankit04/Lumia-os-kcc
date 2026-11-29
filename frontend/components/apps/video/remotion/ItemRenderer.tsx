@@ -1,5 +1,7 @@
 import { AbsoluteFill, Audio, Img, OffthreadVideo, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import type { Item, Transition } from "../../../../lib/video/types";
+import { useMemo } from "react";
+import { MotionItem as MotionLayer } from "../../../../lib/video/motion-engine";
 import { CaptionRenderer } from "./CaptionRenderer";
 import { resolveSrc } from "./resolveSrc";
 
@@ -40,6 +42,12 @@ function transitionState(frame: number, duration: number, tin?: Transition | nul
   }
   return { opacity, tx, scale, clip };
 }
+
+/** Motion graphics: evaluated per frame by the shared engine (same code the render service uses). */
+const MotionClip: React.FC<{ item: Extract<Item, { type: "motion" }> }> = ({ item }) => {
+  const data = useMemo(() => ({ motion: item.motion, templateId: item.templateId, params: item.params ?? undefined }), [item.motion, item.templateId, item.params]);
+  return <MotionLayer item={data} />;
+};
 
 export const ItemRenderer: React.FC<Props> = ({ item, assetBase, assetUrls }) => {
   const frame = useCurrentFrame(); // relative to the Sequence
@@ -142,6 +150,13 @@ export const ItemRenderer: React.FC<Props> = ({ item, assetBase, assetUrls }) =>
       return (
         <AbsoluteFill style={wrap}>
           <CaptionRenderer item={item} />
+        </AbsoluteFill>
+      );
+
+    case "motion":
+      return (
+        <AbsoluteFill style={wrap}>
+          <MotionClip item={item} />
         </AbsoluteFill>
       );
 

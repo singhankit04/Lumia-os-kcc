@@ -100,7 +100,42 @@ async def update_document(doc_id: str, body: DocPatch, user: dict = Depends(curr
                           ctx: RuntimeContext = Depends(get_ctx)):
     if await ctx.data.get_doc(user["_id"], doc_id) is None:
         raise HTTPException(404, "Document not found")
-    return await ctx.data.update_doc(user["_id"], doc_id, title=body.title, content=body.content)
+    return await ctx.data.update_doc(user["_id"], doc_id, reason="edit", coalesce=60, title=body.title, content=body.content)
+
+
+class RestoreBody(BaseModel):
+    version_id: str = ""
+
+
+@router.get("/documents/{doc_id}/versions")
+@router.get("/docs/{doc_id}/versions")
+async def list_document_versions(doc_id: str, user: dict = Depends(current_user), ctx: RuntimeContext = Depends(get_ctx)):
+    if await ctx.data.get_doc(user["_id"], doc_id) is None:
+        raise HTTPException(404, "Document not found")
+    return await ctx.data.list_doc_versions(user["_id"], doc_id)
+
+
+@router.get("/documents/{doc_id}/versions/{version_id}")
+@router.get("/docs/{doc_id}/versions/{version_id}")
+async def get_document_version(doc_id: str, version_id: str, user: dict = Depends(current_user),
+                               ctx: RuntimeContext = Depends(get_ctx)):
+    v = await ctx.data.get_doc_version(user["_id"], doc_id, version_id)
+    if v is None:
+        raise HTTPException(404, "Version not found")
+    return v
+
+
+@router.post("/documents/{doc_id}/restore")
+@router.post("/docs/{doc_id}/restore")
+async def restore_document_version(doc_id: str, body: RestoreBody, user: dict = Depends(current_user),
+                                   ctx: RuntimeContext = Depends(get_ctx)):
+    """Restore a version (empty version_id = undo the last change). The replaced state becomes a version too."""
+    if await ctx.data.get_doc(user["_id"], doc_id) is None:
+        raise HTTPException(404, "Document not found")
+    doc = await ctx.data.restore_doc_version(user["_id"], doc_id, body.version_id)
+    if doc is None:
+        raise HTTPException(404, "Version not found")
+    return doc
 
 
 @router.delete("/documents/{doc_id}")

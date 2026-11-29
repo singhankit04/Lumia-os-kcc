@@ -12,6 +12,7 @@ export type AppId =
   | "crew"
   | "memory"
   | "codegen"
+  | "automation"
   | "settings";
 
 export interface Rect {
@@ -80,6 +81,7 @@ export type AppKind =
   | "docs"
   | "files"
   | "memory"
+  | "automation"
   | "settings";
 
 export interface AppMeta {
@@ -134,6 +136,13 @@ export type StreamEvent =
   | { type: "plan"; plan: unknown }
   | { type: "render_started"; job_id: string }
   | { type: "sub_agent_done"; app_id: string; sub_session_id: string; ui_events: number }
+  | { type: "approval_required"; approval_id: string; tool: string; tool_call_id: string; preview: string; args: unknown; risk: string; tainted: boolean; session_id: string }
+  | { type: "approval_resolved"; approval_id: string; status: string; tool: string; session_id: string }
+  | { type: "connector_auth_required"; connector: string; connection_id: string }
+  | { type: "elicitation_request"; id: string; connection_id: string; server: string; message: string; schema: unknown }
+  | { type: "retry"; kind: string; attempt: number; delay: number; session_id: string }
+  | { type: "error"; kind: string; message: string; retryable: boolean; session_id: string }
+  | { type: "usage"; input_tokens?: number; output_tokens?: number; total_tokens?: number; turn?: number; step?: number; session_id: string }
   | { type: string; [k: string]: unknown };
 
 export interface TimelineOp {
@@ -152,7 +161,10 @@ export type MessagePart =
       result?: string;
     }
   | { type: "image"; url: string; kind: "chart" | "image" }
-  | { type: "plan"; plan: unknown };
+  | { type: "plan"; plan: unknown }
+  | ({ type: "approval" } & ApprovalDoc)
+  | ({ type: "elicitation" } & ElicitationDoc)
+  | { type: "connector_auth"; connector: string; name: string; reason: string };
 
 export interface UIMessage {
   id: string;
@@ -173,6 +185,8 @@ export interface AgentSessionState {
   step: number;
   /** Latest human-readable activity, for the Control Center. */
   activity: string;
+  /** Quiet status from `retry` / `error` stream events ("Retrying (2)", provider error text). */
+  notice: string | null;
 }
 
 /* ── LLM Providers & Dynamic Catalog ──────────────────────────────────────── */
@@ -249,4 +263,204 @@ export interface AudioSelectionDoc {
   stt_model: string;
   tts_provider: LLMProviderId | "openai";
   tts_model: string;
+}
+
+/* ── Connectors, approvals, inbox (docs/prd3.md §5, §13) ─────────────────── */
+
+export type ConnectorCategory = "productivity" | "communication" | "developer" | "data" | "custom";
+export type ConnectorAuth = "oauth" | "mcp" | "telegram" | "api_key" | "none";
+export type ConnectionStatus = "active" | "needs_reauth" | "error" | "pending" | "disabled";
+export type ToolPolicy = "auto" | "ask" | "off";
+export type ToolClass = "read" | "write" | "destructive";
+
+/** One catalog entry (normalised from `GET /api/connectors` and its `presets`). */
+export interface ConnectorDoc {
+  id: string;
+  name: string;
+  description: string;
+  category: ConnectorCategory;
+  /** How a user connects: OAuth popup, remote MCP URL, Telegram link, ... */
+  auth: ConnectorAuth;
+  icon?: string;
+  /** Prefilled URL for MCP presets. */
+  mcp_url?: string;
+  /** Set on one-click MCP presets (`GET /api/connectors` `presets[]`). */
+  preset?: string;
+  /** What the connector can read and do, as plain sentences (catalog `access`). */
+  access?: string[];
+  /** The user's connections of this connector (empty when not connected). */
+  connections?: ConnectionDoc[];
+}
+
+export interface ToolDoc {
+  name: string;
+  description: string;
+  /** Backend `risk` of the tool. */
+  class?: ToolClass;
+  enabled: boolean;
+  policy: ToolPolicy;
+}
+
+/** A changed MCP tool definition waiting for re-approval (`config.pending_changes`, rug-pull defence §6.2). */
+export interface PendingChange {
+  /** The server's own tool name (what `approve-changes` expects). */
+  tool: string;
+  old: string;
+  new: string;
+  schema_changed?: boolean;
+}
+
+export interface ConnectionDoc {
+  id: string;
+  connector: string;
+  label: string;
+  status: ConnectionStatus;
+  status_reason?: string | null;
+  enabled?: boolean;
+  /** Epoch seconds. */
+  last_used_at?: number | null;
+  created_at?: number;
+  server_name?: string | null;
+  scopes?: string[];
+  tool_count?: number;
+  /** Present on the detail endpoint (`tool_list`). */
+  tools?: ToolDoc[];
+  /** MCP: tool definitions changed since approval. */
+  pending_changes?: PendingChange[];
+  /** MCP: scopes the server asked for that the user has not granted yet. */
+  step_up_scopes?: string[];
+  /** MCP: server capabilities (`prompts`, `resources`, ...). */
+  capabilities?: Record<string, unknown>;
+  mcp_url?: string;
+  /** MCP preset id this connection was created from. */
+  preset?: string;
+}
+
+/** Normalised `POST /api/connections/{connector}/start`. */
+export interface StartConnectResponse {
+  authorize_url?: string;
+  /** Telegram deep link (`deep_link`). */
+  telegram_link?: string;
+  /** Telegram one-time code. */
+  code?: string;
+  expires_in?: number;
+  /** Connectors without OAuth connect immediately and return the connection. */
+  connection?: ConnectionDoc;
+}
+
+/** Normalised `POST /api/connections/mcp`: either an authorize URL, or a ready connection. */
+export interface McpAddResponse {
+  needs_oauth: boolean;
+  authorize_url?: string | null;
+  state?: string;
+  connection_id?: string;
+  server_name?: string;
+  server_url?: string;
+  tools?: ToolDoc[];
+  pending_changes?: PendingChange[];
+}
+
+export interface RefreshToolsResponse {
+  tool_count: number;
+  added: string[];
+  removed: string[];
+  changed: PendingChange[];
+  requires_approval: boolean;
+}
+
+export interface ActivityRow {
+  id: string;
+  /** Epoch seconds. */
+  ts: number;
+  tool: string;
+  ok: boolean;
+  error_kind?: string | null;
+  latency_ms?: number | null;
+  args_preview?: string | null;
+}
+
+export interface ActivityPage {
+  items: ActivityRow[];
+  /** Backend pages by `skip`; `next_skip` is set when a full page came back. */
+  next_skip?: number | null;
+}
+
+export type ApprovalDecision = "approve" | "deny" | "always";
+export type ApprovalStatus = "pending" | "approved" | "denied" | "always" | "expired";
+
+export interface ApprovalDoc {
+  id: string;
+  tool: string;
+  connector?: string;
+  account?: string;
+  preview: string;
+  args?: unknown;
+  risk?: string;
+  session_id?: string;
+  status: ApprovalStatus;
+  created_at?: number;
+}
+
+export interface ElicitationField {
+  key: string;
+  title: string;
+  type: "string" | "number" | "boolean" | "enum";
+  description?: string;
+  required: boolean;
+  options?: string[];
+  default?: string | number | boolean;
+}
+
+export interface ElicitationDoc {
+  id: string;
+  message: string;
+  fields: ElicitationField[];
+  connector?: string;
+  status: "pending" | "answered" | "declined" | "expired";
+  created_at?: number;
+}
+
+export interface NoticeDoc {
+  id: string;
+  title: string;
+  body?: string;
+  level: "info" | "warning" | "error";
+  connector?: string;
+  /** Backend notification `kind` (e.g. `mcp_tools_changed`). */
+  kind?: string;
+  /** In-app path such as `/connectors/<connection id>`. */
+  link?: string;
+  /** Connection the notice is about, parsed from `link`. */
+  connection?: string;
+  /** Epoch seconds. */
+  created_at?: number;
+  read?: boolean;
+}
+
+/* ── Permissions, usage ───────────────────────────────────────────────────── */
+
+export type SessionPermission = "read-only" | "workspace-write" | "full";
+
+export interface UsageDay {
+  day: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  requests: number;
+}
+
+/** `GET /api/usage` */
+export interface UsageSummary {
+  today: UsageDay & { by_app: Record<string, number> };
+  /** 0 = no budget. */
+  daily_budget: number;
+  /** null = unlimited. */
+  remaining: number | null;
+  days: UsageDay[];
+}
+
+export interface InboxDoc {
+  approvals: ApprovalDoc[];
+  elicitations: ElicitationDoc[];
+  notices: NoticeDoc[];
 }

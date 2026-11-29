@@ -9,6 +9,7 @@ from typing import Callable, List, Optional
 
 from pydantic import ValidationError
 
+from apps.video_motion import motion_tools
 from runtime.registry import AppDefinition
 from runtime.timeline import Timeline, TimelineError
 from runtime.tools import ToolContext, ToolDefinition
@@ -98,8 +99,12 @@ def video_tools(tc: ToolContext) -> List[ToolDefinition]:
         async def tool(**kwargs):
             try:
                 tl = await load()
+                before = tl.to_dict()
                 kwargs.pop("tl", None)
                 ops, extra = await fn(tl, **kwargs)
+                if not tc.cache.get("video_checkpoint"):  # one undo checkpoint per agent turn, taken before its first edit
+                    tc.cache["video_checkpoint"] = True
+                    await svc.data.add_video_version(uid, pid, before, "before agent edit")
                 return await commit(tl, ops, **extra)
             except (TimelineError, ValidationError, LookupError, ValueError) as exc:
                 return {"error": str(exc).splitlines()[0] if isinstance(exc, ValidationError) else str(exc)}
@@ -321,7 +326,7 @@ def video_tools(tc: ToolContext) -> List[ToolDefinition]:
 
     S, I = {"type": "string"}, {"type": "integer"}
     N = {"type": "number"}
-    return [
+    return motion_tools(tc, edit, load, frames) + [
         ToolDefinition("get_timeline", "Get the current timeline (tracks, items, ids, durations). Call this before editing.",
                        _schema({}), get_timeline, True),
         ToolDefinition("list_assets", "List the user's uploaded/generated media (id, filename, kind).",
@@ -353,7 +358,7 @@ def video_tools(tc: ToolContext) -> List[ToolDefinition]:
         ToolDefinition("reframe", "Switch the canvas aspect ratio and re-center media.",
                        _schema({"aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1", "4:5"]}}, ["aspect"]), reframe),
         ToolDefinition("generate_captions", "Transcribe an audio/video asset and add a word-highlighted caption track.",
-                       _schema({"asset_id": S, "language": S, "start_sec": N}, ["asset_id"]), generate_captions),
+                       _schema({"asset_id": S, "language": S, "start_sec": N}, ["asset_id"]), generate_captions, timeout=300),
         ToolDefinition("generate_voiceover", "Generate speech from text (TTS) and add it as an audio clip.",
                        _schema({"text": S, "start_sec": N, "lang": S}, ["text"]), generate_voiceover),
         ToolDefinition("generate_image", "Generate an image from a prompt and add it as an image clip.",
@@ -362,11 +367,11 @@ def video_tools(tc: ToolContext) -> List[ToolDefinition]:
                        "existing asset, optional voiceover narration (auto-timed with Whisper, adds captions) and an on-screen title. "
                        "Scene length follows the narration. Call once per scene, in order.",
                        _schema({"title": S, "image_prompt": S, "asset_id": S, "voiceover": S, "duration_sec": N,
-                                "captions": {"type": "boolean"}, "lang": S}), add_scene),
+                                "captions": {"type": "boolean"}, "lang": S}), add_scene, timeout=300),
         ToolDefinition("remove_silence", "Cut pauses out of a video/audio clip using transcript timestamps.",
-                       _schema({"item_id": S, "min_gap_sec": N, "padding_sec": N}, ["item_id"]), remove_silence),
+                       _schema({"item_id": S, "min_gap_sec": N, "padding_sec": N}, ["item_id"]), remove_silence, timeout=300),
         ToolDefinition("render_video", "Export the video (mp4/webm/gif).",
-                       _schema({"format": {"type": "string", "enum": ["mp4", "webm", "gif"]}, "scale": N}), render_video),
+                       _schema({"format": {"type": "string", "enum": ["mp4", "webm", "gif"]}, "scale": N}), render_video, timeout=900),
     ]
 
 
@@ -375,10 +380,21 @@ async def video_context(tc: ToolContext) -> str:
     if project is None:
         return ""
     tl = Timeline.from_dict(project["timeline"])
-    text = json.dumps({"canvas": f"{tl.width}x{tl.height}@{tl.fps}fps", "durationSeconds": round(tl.durationInFrames / tl.fps, 2),
-                       "items": tl.outline()}, separators=(",", ":"))
-    if len(text) > 6000:
-        text = text[:6000] + "...[truncated; call get_timeline]"
+    head = {"canvas": f"{tl.width}x{tl.height}@{tl.fps}fps", "durationSeconds": round(tl.durationInFrames / tl.fps, 2)}
+    items = tl.outline()
+    text = json.dumps({**head, "items": items}, separators=(",", ":"))
+    if len(text) > 6000:  # shrink rows first (drop track ids, shorten text), then elide the middle; never cut mid-JSON
+        slim = [{k: v for k, v in r.items() if k != "track"} | ({"text": r["text"][:24]} if "text" in r else {}) for r in items]
+        text = json.dumps({**head, "items": slim}, separators=(",", ":"))
+        if len(text) > 6000:
+            keep = len(slim) // 2
+            while keep > 3:  # elide the middle until the outline fits the budget; never cut mid-JSON
+                hidden = len(slim) - 2 * keep
+                shown = slim[:keep] + [{"type": "...", "note": f"{hidden} more items; call get_timeline"}] + slim[-keep:]
+                text = json.dumps({**head, "items": shown}, separators=(",", ":"))
+                if len(text) <= 6000:
+                    break
+                keep -= max(1, keep // 6)
     return f"## Current video project: {project['name']}\nTimeline now (times in seconds):\n{text}"
 
 
@@ -405,6 +421,17 @@ VIDEO_STUDIO_APP = AppDefinition(
         "- scene length = max(duration_sec, narration length). To hit a target length, give each scene duration_sec (e.g. 5 for a 20s video with 4 scenes). add_scene appends after the last item, so never move/trim scenes just to place them. If a call returns ok, do not redo it; rebuilding or deleting finished scenes is wasteful.\n"
         "- For edits of existing videos use the fine-grained tools (split_clip, trim_clip, move_clip, "
         "set_properties, remove_silence, generate_captions...). Total length 15-60s unless told otherwise.\n"
+        "- MOTION GRAPHICS: use motion items (not add_text) for titles, lower thirds, logo reveals, counters, transitions and any "
+        "animated graphic. Workflow: (1) plan_motion (goal + 3-8 steps; the user sees it) before building anything non-trivial; "
+        "(2) for a standard look call list_motion_templates(category/search) then add_motion_template(template_id, start_sec, text...); "
+        "for these five recurring jobs FIRST call recall_motion_recipe (kinetic_typography_intro, logo_reveal, lower_third, "
+        "data_counter, title_card) and then apply_motion_recipe with the user's texts/colours; (3) for custom work use "
+        "create_motion_item then add_text_component / add_shape_component / add_component, set_keyframes, set_easing, "
+        "parent_component, stagger_components and effects (add_mask, set_matte, set_grade, add_text_animator, add_particles, add_shader); "
+        "(4) ALWAYS finish with review_motion and fix every error (autofix_motion handles the mechanical ones). Motion component times "
+        "are in MILLISECONDS on a 640x360 artboard (font 24-56); item times are in seconds. Use apply_brand_tokens for brand colours. "
+        "get_timeline shows motion items only as an outline; use get_motion(item_id) for component detail.\n"
+        "- Every turn's edits are checkpointed; the user can undo them.\n"
         "- Never invent asset ids. After editing, summarize what you changed in a sentence or two."
     ),
     tool_factory=video_tools,

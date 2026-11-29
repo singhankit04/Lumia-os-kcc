@@ -5,6 +5,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { useAuth } from "@/hooks/useAuth";
+import { API_URL } from "@/lib/api";
+import { safeNext } from "@/lib/lumiaMcp";
 import LoginScreen from "@/components/auth/LoginScreen";
 import Wallpaper from "@/components/Wallpaper";
 
@@ -16,10 +18,12 @@ function AuthContent() {
   const mode = rawMode === "signup" ? "signup" : "login";
 
   useEffect(() => {
-    if (phase === "authed") {
-      router.replace("/");
-    }
-  }, [phase, router]);
+    if (phase !== "authed") return;
+    // `?next=` comes from the backend's /oauth/authorize (and the consent page): same-origin paths or the authorize URL only.
+    const dest = safeNext(searchParams.get("next"), API_URL, window.location.origin);
+    if (dest?.kind === "external") window.location.assign(dest.url);
+    else router.replace(dest?.url ?? "/");
+  }, [phase, router, searchParams]);
 
   if (phase === "loading") {
     return (

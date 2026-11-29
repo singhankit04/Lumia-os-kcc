@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/chat/Markdown";
 import { sendAgentMessage, subscribeSessionEvents } from "@/hooks/useAgentSession";
 import { api } from "@/lib/api";
+import { onOpenProject, takePendingProject } from "@/lib/handoff";
 import { WindowToolbar } from "../shared/ws";
 import { EmptyState, ErrorRow, formatDate, Skeleton, WithAgent } from "./shared";
 
@@ -75,6 +76,19 @@ export default function DocsApp() {
       live = false;
     };
   }, []);
+
+  // Spotlight / unified search deep link: open one document (pending until this app mounted).
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const pending = takePendingProject("docs");
+      if (pending) void openDoc(pending);
+    }, 0);
+    const off = onOpenProject("docs", (id) => void openDoc(id));
+    return () => {
+      clearTimeout(t);
+      off();
+    };
+  }, [openDoc]);
 
   // The docs agent edits documents: refresh the list, and reload the open one if the person has no unsaved edits.
   useEffect(

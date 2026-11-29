@@ -17,16 +17,21 @@ from fastapi import FastAPI, Request  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
-from api import auth, apps as apps_api, audio, browser as browser_api, ide, keys, llm as llm_api, sessions, settings as settings_api, tools, userdata, video  # noqa: E402
+from api import admin as admin_api, auth, apps as apps_api, audio, browser as browser_api, ide, keys, llm as llm_api, sessions, settings as settings_api, tools, userdata, video  # noqa: E402
 from apps import (ASSISTANT_APP, BROWSER_APP, CODE_GENERATOR_APP, CREW_APP, DATA_APP, DESIGNER_APP, DOCS_APP,  # noqa: E402
-                  FILES_APP, IDE_APP, MEMORY_APP, RESEARCH_APP, SETTINGS_APP, VIDEO_STUDIO_APP)
+                  FILES_APP, IDE_APP, MEMORY_APP, RESEARCH_APP, SETTINGS_APP, VIDEO_STUDIO_APP, AUTOMATION_APP)
 from apps.common import memory_tools  # noqa: E402
+from apps.ide import prewarm_hook as IDE_APP_PREWARM  # noqa: E402
 from config import Settings, get_settings  # noqa: E402
+from connector import ConnectorService  # noqa: E402
+from connector import api as connector_api  # noqa: E402
 from db import create_client, ensure_indexes  # noqa: E402
 from llm.catalog.store import catalog_store  # noqa: E402
 from llm.catalog.synchronizer import synchronizer  # noqa: E402
 from llm.client_factory import LLMProvider, LumiaLLMBridge, close_all_cached_clients  # noqa: E402
 from llm.rotation import SUPPORTED_PROVIDERS, key_manager, normalize_provider, split_key_pool  # noqa: E402
+from runtime import obs  # noqa: E402
+from runtime.approvals import ApprovalBroker, UsageMeter  # noqa: E402
 from runtime.audio import GroqWhisperService  # noqa: E402
 from runtime.context import RuntimeContext  # noqa: E402
 from runtime.data import Data  # noqa: E402
@@ -40,11 +45,14 @@ from runtime.sandbox import SandboxManager  # noqa: E402
 from runtime.user_keys import UserKeyStore  # noqa: E402
 from runtime.session import SessionStore  # noqa: E402
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+obs.install_logging()  # request_id / turn_id on every log record
+logging.basicConfig(level=logging.INFO, format=obs.LOG_FORMAT)
+for _noisy in ("httpx", "httpcore"):  # request URLs can carry API keys in the query string (e.g. Google ?key=)
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 logger = logging.getLogger("lumia.backend")
 
 ALL_APPS = [ASSISTANT_APP, IDE_APP, VIDEO_STUDIO_APP, RESEARCH_APP, DATA_APP, BROWSER_APP, DOCS_APP, DESIGNER_APP,
-            FILES_APP, CREW_APP, MEMORY_APP, CODE_GENERATOR_APP, SETTINGS_APP]
+            FILES_APP, CREW_APP, MEMORY_APP, CODE_GENERATOR_APP, SETTINGS_APP, AUTOMATION_APP]
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -125,6 +133,13 @@ async def build_context(settings: Settings, db: Optional[object] = None, llm: Op
         global_tools=lambda tc: [t for t in memory_tools(tc) if t.name in ("remember", "recall")],
     )
     ctx.memory = MemoryService(ctx)
+    ctx.connectors = ConnectorService(db, settings)
+    ctx.connectors.ctx = ctx  # lets connector workers (Telegram polling) run agent turns
+    ctx.connector_tools = ctx.connectors.connector_tools
+    ctx.approvals = ApprovalBroker(db, ttl=settings.approval_ttl_seconds)
+    ctx.usage = UsageMeter(db, settings.ai_daily_token_budget)
+    if settings.sandbox_provider != "local":  # local dev/test sandboxes are the host: never run installs there unasked
+        ctx.sandbox.on_fresh = IDE_APP_PREWARM(ctx.sandbox)
     return ctx
 
 
@@ -146,6 +161,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     ctx.sandbox.start_reaper()
     ctx.browser.start_reaper()
+    if ctx.connectors is not None:
+        await ctx.connectors.start()
 
     # Background dynamic catalog discovery & key health probing
     for coro in (
@@ -159,6 +176,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         task.add_done_callback(ctx.tasks.discard)
 
     yield
+    if ctx.connectors is not None:
+        await ctx.connectors.stop()
     for task in list(ctx.tasks):
         task.cancel()
     await ctx.sandbox.close_all()
@@ -184,14 +203,27 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                        allow_methods=["*"], allow_headers=["*"])
 
     @app.middleware("http")
+    async def request_ids(request: Request, call_next):
+        rid = (request.headers.get("x-request-id") or "")[:64] or obs.new_id("r")
+        token = obs.request_id.set(rid)
+        try:
+            response = await call_next(request)
+        finally:
+            obs.request_id.reset(token)
+        response.headers["X-Request-ID"] = rid
+        return response
+
+    @app.middleware("http")
     async def csrf_origin_check(request: Request, call_next):
         origin = request.headers.get("origin")
         if request.method in UNSAFE_METHODS and origin and origin not in settings.cors_origins:
             return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
         return await call_next(request)
 
-    for module in (auth, sessions, apps_api, settings_api, keys, llm_api, audio, tools, ide, video, userdata, browser_api):
+    for module in (auth, admin_api, sessions, apps_api, settings_api, keys, llm_api, audio, tools, ide, video, userdata, browser_api):
         app.include_router(module.router, prefix="/api")
+    app.include_router(connector_api.router, prefix="/api")
+    app.include_router(connector_api.root_router)
 
     @app.get("/api/health", tags=["health"])
     async def health():
