@@ -22,7 +22,7 @@ from apps import (ASSISTANT_APP, BROWSER_APP, CODE_GENERATOR_APP, CREW_APP, DATA
                   FILES_APP, IDE_APP, MEMORY_APP, RESEARCH_APP, SETTINGS_APP, VIDEO_STUDIO_APP, AUTOMATION_APP)
 from apps.common import memory_tools  # noqa: E402
 from apps.ide import prewarm_hook as IDE_APP_PREWARM  # noqa: E402
-from config import Settings, get_settings  # noqa: E402
+from config import Settings, get_settings, is_origin_allowed  # noqa: E402
 from connector import ConnectorService  # noqa: E402
 from connector import api as connector_api  # noqa: E402
 from db import create_client, ensure_indexes  # noqa: E402
@@ -199,8 +199,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                   description="Backend and shared agent runtime for Lumia OS")
     app.state._settings = settings
 
-    app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
-                       allow_methods=["*"], allow_headers=["*"])
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_origin_regex=settings.cors_origin_regex or None,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
     @app.middleware("http")
     async def request_ids(request: Request, call_next):
@@ -216,7 +222,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.middleware("http")
     async def csrf_origin_check(request: Request, call_next):
         origin = request.headers.get("origin")
-        if request.method in UNSAFE_METHODS and origin and origin not in settings.cors_origins:
+        if request.method in UNSAFE_METHODS and not is_origin_allowed(settings, origin):
             return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
         return await call_next(request)
 
