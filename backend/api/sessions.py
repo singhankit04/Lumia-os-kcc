@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import AsyncIterator, Optional
@@ -8,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from api.auth import current_user, get_ctx, ws_user
+from api.auth import _limiter, current_user, get_ctx, ws_user
 from llm.rotation import SUPPORTED_PROVIDERS, normalize_provider
 from runtime.context import RuntimeContext
 from runtime.registry import AppDefinition
@@ -31,6 +32,17 @@ class MessageRequest(BaseModel):
     voice: bool = False
     provider: Optional[str] = None
     model: Optional[str] = None
+
+
+class ApprovalDecision(BaseModel):
+    decision: str = Field(pattern="^(approve|deny|always)$")
+
+
+class SessionPermissionsPatch(BaseModel):
+    permissions: str = Field(pattern="^(workspace-write|read-only|full)$")
+
+
+_active_turns: dict[str, int] = {}  # user_id -> turns running in this process (cap: AI_MAX_CONCURRENT_TURNS)
 
 
 class SessionModelPatch(BaseModel):
@@ -88,10 +100,15 @@ async def run_turn(ctx: RuntimeContext, session: Session, app_def: AppDefinition
                    voice: bool = False) -> AsyncIterator[dict]:
     """Run one agent turn, serialized per session, persisting the event log when it ends."""
     async with session.lock:
+        _active_turns[session.user_id] = _active_turns.get(session.user_id, 0) + 1
         try:
             async for event in (await _runner(ctx, session)).run(session, content, app_def, voice):
                 yield event
         finally:
+            if _active_turns.get(session.user_id, 0) <= 1:
+                _active_turns.pop(session.user_id, None)
+            else:
+                _active_turns[session.user_id] -= 1
             try:
                 await ctx.session_store.save(session)
             except Exception:
@@ -101,7 +118,7 @@ async def run_turn(ctx: RuntimeContext, session: Session, app_def: AppDefinition
                     await app_def.after_turn(ctx, session, content)
                 except Exception:
                     logger.exception("after_turn hook failed for %s", app_def.app_id)
-            if getattr(ctx, "memory", None) is not None:
+            if getattr(ctx, "memory", None) is not None and app_def.learn_memory:
                 ctx.memory.schedule(session)
 
 
@@ -165,6 +182,51 @@ async def delete_session(session_id: str, user: dict = Depends(current_user), ct
     return {"deleted": True, "session_id": session_id}
 
 
+@router.post("/sessions/{session_id}/cancel")
+async def cancel_turn(session_id: str, user: dict = Depends(current_user), ctx: RuntimeContext = Depends(get_ctx)):
+    """Stop the running turn: interrupts the model stream or the running tool and ends the turn with reason 'cancelled'."""
+    session, _ = await _owned_session(ctx, session_id, user)
+    running = session.lock.locked()
+    if running:
+        session.cancel_event.set()
+    return {"session_id": session.id, "cancelled": running}
+
+
+@router.patch("/sessions/{session_id}/permissions")
+async def update_session_permissions(session_id: str, body: SessionPermissionsPatch, user: dict = Depends(current_user),
+                                     ctx: RuntimeContext = Depends(get_ctx)):
+    """Permission preset for agent tools: workspace-write (default), read-only, or full (no destructive prompts)."""
+    session, _ = await _owned_session(ctx, session_id, user)
+    session.meta["permissions"] = body.permissions
+    await ctx.session_store.save(session)
+    return {"session_id": session.id, "permissions": body.permissions}
+
+
+@router.get("/approvals")
+async def list_approvals(status: Optional[str] = Query("pending"), user: dict = Depends(current_user),
+                         ctx: RuntimeContext = Depends(get_ctx)):
+    if status not in (None, "", "pending", "approved", "denied", "expired"):
+        raise HTTPException(422, "Unknown status")
+    return {"approvals": await ctx.approvals.list(user["_id"], status or None)}
+
+
+@router.post("/approvals/{approval_id}")
+async def decide_approval(approval_id: str, body: ApprovalDecision, user: dict = Depends(current_user),
+                          ctx: RuntimeContext = Depends(get_ctx)):
+    """approve | deny | always. Resumes the paused turn immediately."""
+    res = await ctx.approvals.decide(user["_id"], approval_id, body.decision)
+    if res is None:
+        raise HTTPException(404, "Approval not found or already decided")
+    return {"approval_id": approval_id, "status": res["status"]}
+
+
+@router.get("/usage")
+async def get_usage(days: int = Query(30, ge=1, le=366), user: dict = Depends(current_user),
+                    ctx: RuntimeContext = Depends(get_ctx)):
+    """Token usage today and per day, plus the configured daily budget (null remaining = unlimited)."""
+    return await ctx.usage.summary(user["_id"], days)
+
+
 @router.post("/sessions/{session_id}/message")
 @router.post("/sessions/{session_id}/messages")
 async def send_message(session_id: str, body: MessageRequest, user: dict = Depends(current_user),
@@ -173,6 +235,9 @@ async def send_message(session_id: str, body: MessageRequest, user: dict = Depen
     session, app_def = await _owned_session(ctx, session_id, user)
     if session.lock.locked():
         raise HTTPException(409, "A turn is already running for this session")
+    _limiter.check(f"ai:{user['_id']}", ctx.settings.ai_rate_per_min)
+    if ctx.settings.ai_max_concurrent_turns and _active_turns.get(user["_id"], 0) >= ctx.settings.ai_max_concurrent_turns:
+        raise HTTPException(429, "Too many AI turns running at once, wait for one to finish")
     if body.provider is not None or body.model is not None:
         _apply_model_meta(session.meta, body.provider, body.model)
 

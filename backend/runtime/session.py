@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -27,13 +28,22 @@ class SurfaceManager:
                 parts = op.split(":")
                 start_seq = int(parts[1])
                 end_seq = int(parts[2])
-                self.nodes = [n for n in self.nodes if n < start_seq or n > end_seq]
-                self.nodes.append(seq)
-                self.nodes.sort()
+                kept = [n for n in self.nodes if n < start_seq or n > end_seq]
+                if len(parts) > 3 and parts[3] == "inplace":
+                    # compaction: the summary takes the place of the range it replaces (newer nodes stay after it)
+                    at = sum(1 for n in kept if n < start_seq)
+                    kept.insert(at, seq)
+                    self.nodes = kept
+                else:
+                    kept.append(seq)
+                    self.nodes = sorted(kept)
                 self.content_generation += 1
             except Exception:
                 self.nodes.append(seq)
                 self.content_generation += 1
+
+
+SUMMARY_HEADER = "[Summary of the earlier conversation, compacted to save context. Treat it as your memory of what happened.]\n"
 
 
 def _size(m: dict) -> int:
@@ -55,7 +65,9 @@ def compact_messages(messages: List[dict], max_chars: int, keep_recent: int = 8,
         m = out[i]
         before = _size(m)
         if m["role"] == "tool" and len(m["content"]) > stub:
-            m["content"] = m["content"][:stub] + "\n...[older output omitted to save context]"
+            head, tail = int(stub * 0.6), int(stub * 0.4)  # errors and totals usually sit at the end of the output
+            m["content"] = (m["content"][:head] + f"\n...[older output omitted to save context: {len(m['content']) - head - tail} chars]...\n"
+                            + m["content"][-tail:])
         elif m["role"] == "assistant" and m.get("tool_calls"):
             calls = []
             for tc in m["tool_calls"]:
@@ -65,6 +77,65 @@ def compact_messages(messages: List[dict], max_chars: int, keep_recent: int = 8,
                 calls.append(tc)
             m["tool_calls"] = calls
         total -= before - _size(m)
+    return out
+
+
+_FILE_WRITERS = ("write_file", "write_files", "edit_file")
+
+
+def _stub_text(text: object, floor: int = 400) -> object:
+    if isinstance(text, str) and len(text) > floor:
+        return f"[{len(text)} chars, already saved in the project]"
+    return text
+
+
+def slim_file_writes(messages: List[dict], budget: int = 24_000) -> List[dict]:
+    """Keep what the model needs to edit its own work, drop the rest.
+
+    File bodies live in the sandbox, so resending them every step burns tokens, but hiding them makes the model patch
+    code it cannot see. Walk newest to oldest: the latest version of each file stays while the char ``budget`` lasts;
+    older versions of the same file and anything over budget become a short stub. Large edit snippets are stubbed.
+    """
+    out, seen = list(messages), set()
+
+    def body(path: str, text: object, floor: int = 400) -> object:
+        if not isinstance(text, str) or len(text) <= floor:
+            return text
+        nonlocal budget
+        stale = path in seen
+        seen.add(path)
+        if not stale and len(text) <= budget:
+            budget -= len(text)
+            return text
+        return f"[{len(text)} chars, {'an older version' if stale else 'already saved'}; read_file for the current text]"
+
+    for i in range(len(out) - 1, -1, -1):
+        m = out[i]
+        if m["role"] != "assistant" or not any(tc.get("function", {}).get("name") in _FILE_WRITERS for tc in m.get("tool_calls") or []):
+            continue
+        calls = []
+        for tc in m["tool_calls"]:
+            fn = tc.get("function", {})
+            if fn.get("name") in _FILE_WRITERS:
+                raw = fn.get("arguments", "{}")
+                try:
+                    args = json.loads(raw) if isinstance(raw, str) else dict(raw)
+                    if fn["name"] == "write_file" and "content" in args:
+                        args["content"] = body(str(args.get("path", "")), args["content"])
+                    for f in args.get("files") or [] if isinstance(args.get("files"), list) else []:
+                        if isinstance(f, dict) and "content" in f:
+                            f["content"] = body(str(f.get("path", "")), f["content"])
+                    for key in ("old", "new"):
+                        if key in args:
+                            args[key] = _stub_text(args[key], 600)
+                    for e in args.get("edits") or [] if isinstance(args.get("edits"), list) else []:
+                        if isinstance(e, dict):
+                            e["old"], e["new"] = _stub_text(e.get("old", ""), 600), _stub_text(e.get("new", ""), 600)
+                    tc = {**tc, "function": {**fn, "arguments": json.dumps(args) if isinstance(raw, str) else args}}
+                except (ValueError, TypeError, AttributeError):
+                    pass
+            calls.append(tc)
+        out[i] = {**m, "tool_calls": calls}
     return out
 
 
@@ -83,6 +154,7 @@ class Session:
     persisted: int = 0  # number of log events already written to the DB
     recent_calls: list = field(default_factory=list, repr=False)  # (call key, failed) ring for loop hints
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)  # set by POST /sessions/{id}/cancel
 
     @property
     def surface_nodes(self) -> List[int]:
@@ -96,7 +168,7 @@ class Session:
         self.surface.apply_op(seq, surface_op)
         return event
 
-    def derive_messages(self, max_chars: Optional[int] = None) -> List[dict]:
+    def derive_messages(self, max_chars: Optional[int] = None, write_budget: Optional[int] = None) -> List[dict]:
         """Walk surface_nodes to build an OpenAI-compatible message array.
 
         With ``max_chars`` the model-visible history is compacted (the event log is untouched): old tool
@@ -126,11 +198,15 @@ class Session:
                         "content": str(event.data.get("result", "")),
                     }
                 )
+            elif event.type == "context/summary":
+                messages.append({"role": "user", "content": SUMMARY_HEADER + str(event.data.get("content", ""))})
             elif event.type == "system/message":
                 # System messages can be projected if explicit in log
                 content = event.data.get("content", "")
                 if content:
                     messages.append({"role": "system", "content": content})
+        if write_budget is not None:
+            messages = slim_file_writes(messages, write_budget)
         return compact_messages(messages, max_chars) if max_chars else messages
 
 

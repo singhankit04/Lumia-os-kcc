@@ -8,10 +8,13 @@ import { useAgentSession } from "@/hooks/useAgentSession";
 import { API_URL } from "@/lib/api";
 import { APPS } from "@/lib/apps";
 import type { AppId, MessagePart, UIMessage } from "@/lib/types";
+import { ApprovalCard, ConnectorAuthCard, ElicitationCard } from "../inbox/Inbox";
 import { Composer, type ComposerVariant } from "./Composer";
 import { Markdown } from "./Markdown";
 import ModelPicker from "./ModelPicker";
+import PermissionPicker from "./PermissionPicker";
 import { ToolCard } from "./ToolCard";
+import { TodoList, ToolGroup, type ToolPart } from "./ToolGroup";
 
 export function greeting(): string {
   const h = new Date().getHours();
@@ -77,6 +80,12 @@ function DefaultPart({ part, large }: { part: MessagePart; large?: boolean }) {
       );
     case "plan":
       return <PlanView plan={part.plan} />;
+    case "approval":
+      return <ApprovalCard approval={part} />;
+    case "elicitation":
+      return <ElicitationCard elicitation={part} />;
+    case "connector_auth":
+      return <ConnectorAuthCard connector={part.connector} name={part.name} reason={part.reason} />;
   }
 }
 
@@ -97,6 +106,33 @@ export interface PartContext {
   message: UIMessage;
   index: number;
   streaming: boolean;
+}
+
+type Block = { kind: "part"; part: MessagePart; index: number } | { kind: "group"; tools: ToolPart[]; index: number };
+
+/** Runs of 2+ consecutive tool calls become one summarised group; only the newest task list is shown. */
+function blocksOf(parts: MessagePart[]): Block[] {
+  const lastTodo = parts.map((p) => p.type === "tool" && p.name === "todo_write").lastIndexOf(true);
+  const out: Block[] = [];
+  let run: ToolPart[] = [];
+  let runStart = 0;
+  const flush = () => {
+    if (run.length === 1) out.push({ kind: "part", part: run[0], index: runStart });
+    else if (run.length > 1) out.push({ kind: "group", tools: run, index: runStart });
+    run = [];
+  };
+  parts.forEach((p, i) => {
+    if (p.type === "tool" && p.name !== "todo_write") {
+      if (!run.length) runStart = i;
+      run.push(p);
+      return;
+    }
+    flush();
+    if (p.type === "tool" && i !== lastTodo) return; // earlier task lists are superseded
+    out.push({ kind: "part", part: p, index: i });
+  });
+  flush();
+  return out;
 }
 
 function MessageView({
@@ -130,14 +166,19 @@ function MessageView({
       </div>
     );
   }
+  const blocks = blocksOf(msg.parts);
   return (
     <div className={clsx("flex py-1.5", hero ? "py-3" : "gap-2.5")}>
       {!hero && <div className="mt-[3px] w-6 shrink-0">{first && <Mark size={16} />}</div>}
       <div className="min-w-0 flex-1">
-        {msg.parts.map((p, i) => {
+        {blocks.map((b) => {
+          if (b.kind === "group") return <ToolGroup key={`g${b.index}`} tools={b.tools} />;
+          const p = b.part;
+          const i = b.index;
           const custom = renderPart?.(p, { message: msg, index: i, streaming });
           if (custom === null) return null;
           if (custom !== undefined) return <div key={i}>{custom}</div>;
+          if (p.type === "tool" && p.name === "todo_write") return <TodoList key={i} tool={p} />;
           return <DefaultPart key={i} part={p} large={hero} />;
         })}
         {streaming && msg.parts.length === 0 && <Thinking label="Thinking" quiet={hero} />}
@@ -266,10 +307,15 @@ export default function AgentChat({
                 renderPart={renderPart}
               />
             ))}
-            {!hideActivity && busy && lastIsTool && (
+            {!hideActivity && busy && (lastIsTool || /KB$|^Thinking · /.test(s.activity)) && (
               <div className={hero ? "" : "pl-[34px]"}>
                 <Thinking label={s.activity || "Working"} quiet={hero} />
               </div>
+            )}
+            {busy && s.notice && (
+              <p role="status" className={clsx("py-0.5 text-[12px] text-fg-3", hero ? "" : "pl-[34px]")}>
+                {s.notice}
+              </p>
             )}
             {s.status === "error" && (
               <div className="my-2 flex items-center justify-between gap-3 rounded-[14px] bg-[var(--glass-control)] px-3.5 py-2.5 text-[13px] shadow-[inset_0_0_0_.5px_var(--edge)]">
@@ -298,7 +344,10 @@ export default function AgentChat({
       {composerVariant !== "hidden" && (
         <div className={clsx("shrink-0", hero ? "px-6 pt-2 pb-5" : "pb-3", !hero && (panel ? "px-3" : "px-5"))}>
           <div className="mx-auto mb-1.5 flex items-center justify-between gap-2" style={{ maxWidth: composerVariant === "hero" ? 760 : composerVariant === "bubble" ? 720 : undefined }}>
-            <ModelPicker sessionId={s.sessionId} compact={panel} />
+            <div className="flex items-center gap-1.5">
+              <ModelPicker sessionId={s.sessionId} compact={panel} />
+              <PermissionPicker sessionId={s.sessionId} compact={panel} />
+            </div>
           </div>
           <Composer
             variant={composerVariant}

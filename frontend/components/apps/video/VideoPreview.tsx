@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL } from "@/lib/api";
 import { timecode } from "@/lib/video/helpers";
 import type { TimelineCompositionProps } from "@/lib/video/types";
+import Gizmos from "./motion/Gizmos";
 import { TimelineComposition } from "./remotion/TimelineComposition";
 import { usePlayhead } from "./usePlayhead";
 import { useTimelineStore } from "./useTimelineStore";
@@ -37,6 +38,7 @@ export default function VideoPreview({ assetUrls }: { assetUrls: Record<string, 
   const setPlaying = usePlayhead((s) => s.setPlaying);
   const seek = usePlayhead((s) => s.seek);
   const playerRef = useRef<PlayerRef>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const [loop, setLoop] = useState(false);
 
   const inputProps = useMemo<TimelineCompositionProps | null>(
@@ -76,7 +78,7 @@ export default function VideoPreview({ assetUrls }: { assetUrls: Record<string, 
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="relative min-h-0 flex-1 bg-[oklch(0.1_0.003_250)]">
+      <div ref={stage} className="relative min-h-0 flex-1 bg-[oklch(0.1_0.003_250)]">
         <Player
           ref={bind}
           component={TimelineComposition}
@@ -90,6 +92,7 @@ export default function VideoPreview({ assetUrls }: { assetUrls: Record<string, 
           acknowledgeRemotionLicense
           style={{ width: "100%", height: "100%" }}
         />
+        <Gizmos stage={stage} />
         {empty && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center text-center">
             <div>

@@ -15,7 +15,7 @@ VITE_REACT_TS: Dict[str, str] = {
     ".lumia/AGENTS.md": """# Project notes (agent memory: keep this file current)
 
 ## Stack
-Vite 6 · React 19 · TypeScript (strict) · Tailwind CSS v4 (`@tailwindcss/vite`, no postcss/tailwind config) ·
+Vite 7 · React 19 · TypeScript (strict) · Tailwind CSS v4 (`@tailwindcss/vite`, no postcss/tailwind config) ·
 React Router 7 · TanStack Query 5 · Zustand 5 · lucide-react
 
 ## Commands
@@ -54,10 +54,10 @@ React Router 7 · TanStack Query 5 · Zustand 5 · lucide-react
     "@tailwindcss/vite": "^4.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "@vitejs/plugin-react": "^4.3.0",
+    "@vitejs/plugin-react": "^5.0.0",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.6.0",
-    "vite": "^6.0.0"
+    "vite": "^7.0.0"
   }
 }
 """,

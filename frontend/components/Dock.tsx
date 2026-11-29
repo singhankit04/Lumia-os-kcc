@@ -5,6 +5,7 @@ import { useActivity } from "@/hooks/useAgentSession";
 import { useOS } from "@/hooks/useOS";
 import { APPS, DOCK_ORDER } from "@/lib/apps";
 import type { AppId } from "@/lib/types";
+import { InboxDock } from "./inbox/Inbox";
 import { AppIcon } from "./ui";
 
 /* Port of docs/ui/dock.tsx: the same frosted bar, cosine magnification, hop on click and open dots.
@@ -297,6 +298,7 @@ export default function OSDock() {
         // launch() creates a window, or restores a minimized one
         onAppClick={(id) => (state.windows[id]?.status === "open" ? focus(id) : launch(id))}
       />
+      <InboxDock />
     </div>
   );
 }

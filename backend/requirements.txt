@@ -22,3 +22,7 @@ langchain-core>=0.3.0
 langchain-groq>=0.2.0
 langchain-google-genai>=2.0.0
 langchain-openai>=0.2.0
+# connectors / automation (PRD v3)
+mcp>=1.0.0
+croniter>=2.0.0
+jinja2>=3.1.0

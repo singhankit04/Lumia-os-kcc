@@ -137,14 +137,65 @@ class Data:
         docs = await self.db.docs.find({"user_id": user_id}).sort("updated_at", -1).to_list(500)
         return [{**_out(d), "content": d["content"][:200]} for d in docs]
 
-    async def update_doc(self, user_id: str, doc_id: str, **fields: Any) -> Optional[dict]:
+    DOC_VERSION_CAP = 50
+
+    async def update_doc(self, user_id: str, doc_id: str, reason: str = "edit", coalesce: float = 0,
+                         **fields: Any) -> Optional[dict]:
+        """Update a document; the previous title/content is kept as a version (capped, newest wins).
+
+        ``coalesce`` (seconds): skip snapshotting when the latest version is that recent (UI autosave bursts).
+        """
         fields = {k: v for k, v in fields.items() if k in ("title", "content") and v is not None}
+        cur = await self.db.docs.find_one({"_id": doc_id, "user_id": user_id})
+        if cur is not None and any(cur.get(k) != v for k, v in fields.items()):
+            await self._snapshot_doc(cur, reason, coalesce)
         fields["updated_at"] = time.time()
         await self.db.docs.update_one({"_id": doc_id, "user_id": user_id}, {"$set": fields})
         return await self.get_doc(user_id, doc_id)
 
+    async def _snapshot_doc(self, cur: dict, reason: str, coalesce: float = 0) -> None:
+        last = await self.db.doc_versions.find({"doc_id": cur["_id"], "user_id": cur["user_id"]})             .sort("created_at", -1).to_list(1)
+        now = time.time()
+        if last and coalesce and now - last[0]["created_at"] < coalesce:
+            return
+        if last:
+            now = max(now, last[0]["created_at"] + 1e-6)  # strictly increasing: coarse clocks must not reorder versions
+        if last and last[0]["content"] == cur.get("content", "") and last[0]["title"] == cur.get("title", ""):
+            return
+        await self.db.doc_versions.insert_one({
+            "_id": new_id(), "doc_id": cur["_id"], "user_id": cur["user_id"], "title": cur.get("title", ""),
+            "content": cur.get("content", ""), "reason": reason, "created_at": now})
+        old = await self.db.doc_versions.find({"doc_id": cur["_id"], "user_id": cur["user_id"]})             .sort("created_at", -1).to_list(1000)
+        for v in old[self.DOC_VERSION_CAP:]:
+            await self.db.doc_versions.delete_one({"_id": v["_id"]})
+
+    async def list_doc_versions(self, user_id: str, doc_id: str) -> List[dict]:
+        docs = await self.db.doc_versions.find({"doc_id": doc_id, "user_id": user_id}).sort("created_at", -1).to_list(200)
+        return [{"id": v["_id"], "title": v["title"], "reason": v.get("reason", ""), "created_at": v["created_at"],
+                 "size": len(v["content"]), "preview": v["content"][:160]} for v in docs]
+
+    async def get_doc_version(self, user_id: str, doc_id: str, version_id: str) -> Optional[dict]:
+        v = await self.db.doc_versions.find_one({"_id": version_id, "doc_id": doc_id, "user_id": user_id})
+        if v is None:
+            return None
+        return {"id": v["_id"], "doc_id": doc_id, "title": v["title"], "content": v["content"],
+                "reason": v.get("reason", ""), "created_at": v["created_at"]}
+
+    async def restore_doc_version(self, user_id: str, doc_id: str, version_id: str = "") -> Optional[dict]:
+        """Restore a version (default: the latest one = undo). The current state is snapshotted first so it can be undone."""
+        if version_id:
+            v = await self.get_doc_version(user_id, doc_id, version_id)
+        else:
+            vs = await self.list_doc_versions(user_id, doc_id)
+            v = await self.get_doc_version(user_id, doc_id, vs[0]["id"]) if vs else None
+        if v is None:
+            return None
+        return await self.update_doc(user_id, doc_id, reason="restore", title=v["title"], content=v["content"])
+
     async def delete_doc(self, user_id: str, doc_id: str) -> bool:
         r = await self.db.docs.delete_one({"_id": doc_id, "user_id": user_id})
+        if r.deleted_count > 0:
+            await self.db.doc_versions.delete_many({"doc_id": doc_id, "user_id": user_id})
         return r.deleted_count > 0
 
     # ── Memories, profile, conversation summaries ───────────────────────────
@@ -353,7 +404,33 @@ class Data:
 
     async def delete_video_project(self, user_id: str, project_id: str) -> bool:
         r = await self.db.video_projects.delete_one({"_id": project_id, "user_id": user_id})
+        if r.deleted_count:
+            await self.db.video_versions.delete_many({"project_id": project_id, "user_id": user_id})
         return r.deleted_count > 0
+
+    # Timeline checkpoints (one per agent turn / restore) back POST /video/projects/{id}/undo
+    VIDEO_VERSION_CAP = 50
+
+    async def add_video_version(self, user_id: str, project_id: str, timeline: dict, label: str = "") -> dict:
+        doc = {"_id": new_id(), "user_id": user_id, "project_id": project_id, "timeline": timeline, "label": label[:80],
+               "created_at": time.time()}
+        await self.db.video_versions.insert_one(doc)
+        extra = await self.db.video_versions.find({"project_id": project_id, "user_id": user_id}).sort("created_at", -1).skip(
+            self.VIDEO_VERSION_CAP).to_list(None)
+        for d in extra:
+            await self.db.video_versions.delete_one({"_id": d["_id"]})
+        return _out(doc)
+
+    async def list_video_versions(self, user_id: str, project_id: str, with_timeline: bool = False) -> List[dict]:
+        docs = await self.db.video_versions.find({"project_id": project_id, "user_id": user_id}).sort("created_at", -1).to_list(
+            self.VIDEO_VERSION_CAP)
+        return [{k: v for k, v in _out(d).items() if with_timeline or k != "timeline"} for d in docs]
+
+    async def get_video_version(self, user_id: str, project_id: str, version_id: str) -> Optional[dict]:
+        return _out(await self.db.video_versions.find_one({"_id": version_id, "project_id": project_id, "user_id": user_id}))
+
+    async def delete_video_version(self, version_id: str) -> None:
+        await self.db.video_versions.delete_one({"_id": version_id})
 
     async def create_render_job(self, user_id: str, project_id: str, fmt: str, scale: float) -> dict:
         doc = {"_id": new_id(), "user_id": user_id, "project_id": project_id, "format": fmt, "scale": scale,

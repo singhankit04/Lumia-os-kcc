@@ -24,6 +24,7 @@ async def ensure_indexes(db: Any) -> None:
     await db.ide_projects.create_index([("user_id", 1), ("last_opened_at", -1)])
     await db.ide_files.create_index([("project_id", 1), ("path", 1)], unique=True)
     await db.video_projects.create_index([("user_id", 1), ("updated_at", -1)])
+    await db.video_versions.create_index([("project_id", 1), ("created_at", -1)])
     await db.assets.create_index([("user_id", 1), ("kind", 1), ("created_at", -1)])
     await db.render_jobs.create_index([("user_id", 1), ("created_at", -1)])
     await db.docs.create_index([("user_id", 1), ("updated_at", -1)])
@@ -36,3 +37,8 @@ async def ensure_indexes(db: Any) -> None:
     await db.catalog_sync_log.create_index("provider", unique=True)
     await db.invocation_traces.create_index([("user_id", 1), ("timestamp", -1)])
     await db.api_key_pool.create_index([("provider", 1), ("keyHash", 1)], unique=True)
+    await db.approvals.create_index([("user_id", 1), ("status", 1), ("created_at", -1)])
+    await db.usage.create_index([("user_id", 1), ("day", -1)])
+    from connector.core import ensure_connector_indexes
+
+    await ensure_connector_indexes(db)

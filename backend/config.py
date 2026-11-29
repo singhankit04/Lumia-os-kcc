@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     # Sandboxes ("e2b" = E2B cloud sandboxes; "local" = host subprocess, DEV ONLY, not isolated)
     sandbox_provider: str = Field(default="e2b", alias="SANDBOX_PROVIDER")
     e2b_api_key: str = Field(default="", alias="E2B_API_KEY")
-    e2b_template: str = Field(default="lumia-os", alias="E2B_TEMPLATE")  # 4 GB template built by lumia_template.py
+    e2b_template: str = Field(default="w8nsi6t1fzavj1rthqok", alias="E2B_TEMPLATE")  # qbit-system: docs/sandbox/system.md
     e2b_template_node: str = Field(default="", alias="E2B_TEMPLATE_NODE")  # optional per-kind overrides
     e2b_template_python: str = Field(default="", alias="E2B_TEMPLATE_PYTHON")
     # Real browser (Chromium in an E2B sandbox): template built by browser_template.py; missing -> base template + install
@@ -105,6 +105,13 @@ class Settings(BaseSettings):
     tts_openai_voice: str = Field(default="nova", alias="TTS_OPENAI_VOICE")
     tts_rate_per_min: int = Field(default=120, alias="TTS_RATE_PER_MIN")
 
+    # AI runtime limits (runtime/agent_runner.py, api/sessions.py); budget 0 = unlimited
+    ai_daily_token_budget: int = Field(default=0, alias="AI_DAILY_TOKEN_BUDGET")
+    ai_rate_per_min: int = Field(default=30, alias="AI_RATE_PER_MIN")
+    ai_max_concurrent_turns: int = Field(default=3, alias="AI_MAX_CONCURRENT_TURNS")
+    ai_turn_timeout_seconds: int = Field(default=900, alias="AI_TURN_TIMEOUT_SECONDS")
+    approval_ttl_seconds: int = Field(default=900, alias="APPROVAL_TTL_SECONDS")
+
     # Per-app-group model routing: "provider:model" (cloudflare|groq|google|nvidia) or just "model" on the active provider.
     # Empty = dynamic catalog auto-selection.
     default_model: str = Field(default="", alias="DEFAULT_MODEL")
@@ -114,6 +121,27 @@ class Settings(BaseSettings):
     memory_model: str = Field(default="", alias="MEMORY_MODEL")
     # Learn durable facts about the user automatically after each conversation turn (one extra LLM call).
     memory_autolearn: bool = Field(default=True, alias="MEMORY_AUTOLEARN")
+
+    # Connectors / MCP / Automation (PRD v3 §14): all optional; a connector is hidden until configured
+    telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
+    telegram_mode: str = Field(default="webhook", alias="TELEGRAM_MODE")  # webhook | polling (dev)
+    telegram_bot_username: str = Field(default="", alias="TELEGRAM_BOT_USERNAME")
+    telegram_webhook_secret: str = Field(default="", alias="TELEGRAM_WEBHOOK_SECRET")
+    notion_client_id: str = Field(default="", alias="NOTION_CLIENT_ID")
+    notion_client_secret: str = Field(default="", alias="NOTION_CLIENT_SECRET")
+    google_client_id: str = Field(default="", alias="GOOGLE_CLIENT_ID")
+    google_client_secret: str = Field(default="", alias="GOOGLE_CLIENT_SECRET")
+    google_pubsub_topic: str = Field(default="", alias="GOOGLE_PUBSUB_TOPIC")
+    mcp_allow_stdio: bool = Field(default=False, alias="MCP_ALLOW_STDIO")
+    mcp_call_timeout_sec: int = Field(default=60, alias="MCP_CALL_TIMEOUT_SEC")
+    connector_tool_budget: int = Field(default=24, alias="CONNECTOR_TOOL_BUDGET")
+    automation_workers: int = Field(default=4, alias="AUTOMATION_WORKERS")
+    automation_max_active_per_user: int = Field(default=50, alias="AUTOMATION_MAX_ACTIVE_PER_USER")
+    automation_runs_per_day: int = Field(default=500, alias="AUTOMATION_RUNS_PER_DAY")
+    automation_run_retention_days: int = Field(default=30, alias="AUTOMATION_RUN_RETENTION_DAYS")
+    automation_webhook_per_min: int = Field(default=60, alias="AUTOMATION_WEBHOOK_PER_MIN")
+    lumia_mcp_enabled: bool = Field(default=True, alias="LUMIA_MCP_ENABLED")
+    lumia_consent_in_app: bool = Field(default=False, alias="LUMIA_CONSENT_IN_APP")  # OAuth consent in the frontend (/oauth/consent) instead of the built-in HTML page
 
     # CORS Allowed Origins
     cors_origins: Annotated[List[str], NoDecode] = Field(

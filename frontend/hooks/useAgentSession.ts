@@ -5,6 +5,8 @@ import { ApiError, sessionsApi, streamMessage, type SessionEventDoc } from "@/li
 import { resolveAppId } from "@/lib/apps";
 import { handleOsCommandEvent } from "@/lib/voice/executor";
 import { handleMediaEvent } from "@/components/media/media";
+import { normalizeApproval, normalizeElicitation } from "@/lib/connectors";
+import { markApproval, refreshInbox } from "./useInbox";
 import type { AgentSessionState, AppId, MessagePart, StreamEvent, UIMessage } from "@/lib/types";
 
 /* Agent sessions live in a module-level store so they outlive their windows: the user can close the
@@ -36,6 +38,7 @@ function blank(appId: AppId, projectId: string | null): AgentSessionState {
     ready: false,
     step: 0,
     activity: "",
+    notice: null,
   };
 }
 
@@ -211,12 +214,25 @@ function dispatchUI(key: string, ev: StreamEvent) {
 function handleEvent(key: string, ev: StreamEvent) {
   switch (ev.type) {
     case "stream_start":
-      update(key, { status: "streaming", step: Number((ev as { step?: number }).step ?? 0), activity: "Thinking" });
+      update(key, { status: "streaming", step: Number((ev as { step?: number }).step ?? 0), activity: "Thinking", notice: null });
       break;
     case "text_delta":
       queueText(key, String((ev as { text: string }).text));
-      update(key, { activity: "Writing" });
+      update(key, { activity: "Writing", ...(store.get(key)?.notice?.startsWith("Retrying") ? { notice: null } : {}) });
       break;
+    case "retry": {
+      const e = ev as { kind?: string; attempt?: number; delay?: number };
+      const why = e.kind === "rate_limit" ? "rate limited" : e.kind === "quota" ? "quota" : "provider hiccup";
+      update(key, { notice: `Retrying (attempt ${e.attempt ?? 1}, ${why})` });
+      break;
+    }
+    case "error": {
+      const e = ev as { message?: string; retryable?: boolean };
+      update(key, { notice: String(e.message ?? "The AI request failed").slice(0, 300) });
+      break;
+    }
+    case "usage":
+      break; // metered server-side; the Settings usage readout reads GET /api/usage
     case "tool_call_start": {
       flushText(key);
       const e = ev as Extract<StreamEvent, { type: "tool_call_start" }>;
@@ -230,6 +246,17 @@ function handleEvent(key: string, ev: StreamEvent) {
         const target = resolveAppId(String((args as { app_name?: string })?.app_name ?? ""));
         if (target) launcher(target);
       }
+      break;
+    }
+    case "thinking": {
+      const e = ev as { seconds?: number };
+      update(key, { activity: `Thinking · ${e.seconds ?? 0}s` });
+      break;
+    }
+    case "tool_progress": {
+      // A long tool call (writing a big file) is still streaming in: show it instead of a silent spinner.
+      const e = ev as { name?: string; chars?: number };
+      update(key, { activity: `Writing ${(e.name ?? "code").replace(/_/g, " ")} · ${Math.max(1, Math.round((e.chars ?? 0) / 1024))} KB` });
       break;
     }
     case "tool_result": {
@@ -258,13 +285,59 @@ function handleEvent(key: string, ev: StreamEvent) {
       mutateAssistant(key, (parts) => [...parts, { type: "plan", plan: (ev as { plan: unknown }).plan }]);
       dispatchUI(key, ev);
       break;
+    case "approval_required": {
+      flushText(key);
+      const approval = normalizeApproval({ ...ev, status: "pending" });
+      if (approval.id) {
+        mutateAssistant(key, (parts) => [...parts.filter((p) => !(p.type === "approval" && p.id === approval.id)), { type: "approval", ...approval }]);
+      }
+      void refreshInbox();
+      update(key, { activity: "Waiting for your approval" });
+      break;
+    }
+    case "approval_resolved": {
+      const e = ev as { approval_id?: string; id?: string; decision?: string; status?: string };
+      const id = String(e.approval_id ?? e.id ?? "");
+      const raw = String(e.decision ?? e.status ?? "");
+      const status = raw === "approve" || raw === "approved" ? "approved" : raw === "always" ? "always" : raw === "expired" ? "expired" : "denied";
+      mutateAssistant(key, (parts) => parts.map((p) => (p.type === "approval" && p.id === id ? { ...p, status } : p)));
+      markApproval(id, status);
+      void refreshInbox();
+      update(key, { activity: "Working" });
+      break;
+    }
+    case "elicitation_request": {
+      flushText(key);
+      const el = normalizeElicitation({ ...ev, status: "pending" });
+      if (el.id) {
+        mutateAssistant(key, (parts) => [...parts.filter((p) => !(p.type === "elicitation" && p.id === el.id)), { type: "elicitation", ...el }]);
+      }
+      void refreshInbox();
+      update(key, { activity: "Waiting for your answer" });
+      break;
+    }
+    case "connector_auth_required": {
+      flushText(key);
+      const e = ev as { connector?: string; name?: string; reason?: string };
+      const connector = String(e.connector ?? "");
+      if (connector) {
+        mutateAssistant(key, (parts) => [
+          ...parts.filter((p) => !(p.type === "connector_auth" && p.connector === connector)),
+          { type: "connector_auth", connector, name: String(e.name ?? connector), reason: String(e.reason ?? "") },
+        ]);
+      }
+      void refreshInbox();
+      break;
+    }
     case "stream_end": {
       flushText(key);
       const reason = String((ev as { reason?: string }).reason ?? "completed");
-      if (reason === "max_steps") {
-        mutateAssistant(key, (parts) => [...parts, { type: "text", text: "\n\n_Stopped after reaching the step limit. Ask me to continue._" }]);
-      }
-      update(key, reason === "error" ? { status: "error", error: "The agent hit an error. You can retry.", activity: "" } : { status: "idle", activity: "" });
+      update(
+        key,
+        reason === "error" || reason === "context_overflow"
+          ? { status: "error", error: store.get(key)?.notice ?? "The agent hit an error. You can retry.", activity: "", notice: null }
+          : { status: "idle", activity: "", notice: null },
+      );
       break;
     }
     case "os_command":
@@ -402,7 +475,15 @@ export function useAgentSession(appId: AppId, projectId: string | null = null): 
   }, [key]);
 
   const send = useCallback((text: string) => void run(key, text), [key]);
-  const stop = useCallback(() => aborters.get(key)?.abort(), [key]);
+  const stop = useCallback(() => {
+    // Ask the backend to end the turn so it can resolve pending approvals and close the stream cleanly;
+    // drop the connection ourselves only if that fails or the stream does not end shortly.
+    const ac = aborters.get(key);
+    const sid = store.get(key)?.sessionId;
+    if (!sid) return ac?.abort();
+    sessionsApi.cancel(sid).catch(() => ac?.abort());
+    window.setTimeout(() => ac?.abort(), 5000);
+  }, [key]);
   const retry = useCallback(() => {
     const s = store.get(key);
     if (!s) return;
@@ -419,7 +500,7 @@ export function useAgentSession(appId: AppId, projectId: string | null = null): 
   const reset = useCallback(() => {
     aborters.get(key)?.abort();
     writeId(key, null);
-    update(key, { sessionId: null, messages: [], status: "idle", error: null, activity: "", ready: true });
+    update(key, { sessionId: null, messages: [], status: "idle", error: null, activity: "", notice: null, ready: true });
   }, [key]);
 
   return { ...state, send, stop, retry, reset };

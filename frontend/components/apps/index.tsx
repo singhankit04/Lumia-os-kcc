@@ -20,6 +20,7 @@ const DocsApp = dynamic(() => import("./agents/DocsApp"), { ssr: false, loading:
 const FilesApp = dynamic(() => import("./agents/FilesApp"), { ssr: false, loading: Loading });
 const MemoryApp = dynamic(() => import("./agents/MemoryApp"), { ssr: false, loading: Loading });
 const SettingsApp = dynamic(() => import("./agents/SettingsApp"), { ssr: false, loading: Loading });
+const AutomationApp = dynamic(() => import("./automation/AutomationApp"), { ssr: false, loading: Loading });
 const BrowserApp = dynamic(() => import("./browser/BrowserApp"), { ssr: false, loading: Loading });
 
 /* Agent workspaces: each owns its layout, toolbar and empty state on top of the shared agent session. */
@@ -59,6 +60,8 @@ export function AppView({ appId }: { appId: AppId }) {
       return <CreateApp />;
     case "browser":
       return <BrowserApp />;
+    case "automation":
+      return <AutomationApp />;
     default:
       return <ChatApp appId={appId} />;
   }

@@ -32,11 +32,14 @@ async def ensure_repo(backend: SandboxBackend) -> bool:
     """Initialise git (with a .gitignore and a baseline commit) if needed. Returns True when it created the repo."""
     if await has_repo(backend):
         return False
-    try:
-        await backend.read(".gitignore")
-    except FileNotFoundError:
-        await backend.write(".gitignore", GITIGNORE)
     await _git(backend, "init -q")
+    try:  # keep build output out of history without adding a .gitignore the user never asked for
+        await backend.write(".git/info/exclude", GITIGNORE)
+    except Exception:
+        try:
+            await backend.read(".gitignore")
+        except FileNotFoundError:
+            await backend.write(".gitignore", GITIGNORE)
     await _git(backend, "checkout -q -b main")
     await _git(backend, "add -A")
     await _git(backend, 'commit -q --allow-empty -m "Initial project state"')
@@ -98,8 +101,9 @@ async def restore(backend: SandboxBackend, commit: str) -> str:
     if not HASH_RX.match(commit):
         raise GitError("invalid commit id")
     await _git(backend, f"rev-parse --verify --quiet {commit}")
-    await _git(backend, "add -A")
-    await _git(backend, f"checkout -q {commit} -- .")
+    await _git(backend, "add -A")  # unsaved edits are committed below, never silently dropped: they stay in history
+    await _git(backend, 'commit -q --allow-empty -m "Before restore"') if (await backend.run("git status --porcelain", timeout=20)).output.strip() else None
+    await _git(backend, f"read-tree --reset -u {commit}")  # index + tree = that commit, including removing later files
     # remove files that did not exist at that commit (ignored files such as node_modules are kept)
     await _git(backend, "clean -fdq")
     await _git(backend, "add -A")

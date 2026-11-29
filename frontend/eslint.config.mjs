@@ -13,6 +13,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Verbatim copy of video/src/motion (synced by scripts/sync-motion-engine.mjs); linted at its source.
+    "lib/video/motion-engine/**",
   ]),
 ]);
 

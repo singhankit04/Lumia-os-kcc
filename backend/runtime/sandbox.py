@@ -21,9 +21,13 @@ from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+PROJECT_ROOT = "/home/user/project"  # where E2BBackend keeps the project
 IGNORED = {"node_modules", ".git", "dist", "__pycache__", ".next", ".venv", "venv", ".cache"}
 SNAPSHOT_MAX_BYTES = 1_000_000
-OUTPUT_CAP = 8000
+OUTPUT_CAP = 5000  # tail of command output returned to the model (the end is where errors are)
+COMMAND_ENV = {"CI": "1", "NO_COLOR": "1", "FORCE_COLOR": "0", "NPM_CONFIG_LOGLEVEL": "error", "NPM_CONFIG_PROGRESS": "false",
+               "PIP_PROGRESS_BAR": "off"}  # quiet tools: install progress is pure token waste
+KEEPALIVE_EVERY = 60.0  # seconds between sandbox timeout extensions (each one is a network round trip)
 OnOutput = Callable[[str], Any]
 
 
@@ -60,6 +64,8 @@ def clean_path(path: str) -> str:
     p = (path or "").replace("\\", "/").strip()
     if "\x00" in p or re.match(r"^[A-Za-z]:", p):
         raise SandboxPathError(f"invalid path: {path!r}")
+    if p == PROJECT_ROOT or p.startswith(PROJECT_ROOT + "/"):  # models like to pass the sandbox's absolute project path
+        p = p[len(PROJECT_ROOT):]
     parts = [seg for seg in p.split("/") if seg not in ("", ".")]
     if ".." in parts:
         raise SandboxPathError(f"path escapes project root: {path!r}")
@@ -94,6 +100,7 @@ class Terminal(ABC):
 
 class SandboxBackend(ABC):
     sandbox_id: str = ""
+    posix: bool = True  # commands run in a POSIX shell with GNU tools (find, rg, ss ...)
 
     @abstractmethod
     async def read(self, path: str) -> str: ...
@@ -174,6 +181,7 @@ class LocalBackend(SandboxBackend):
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.sandbox_id = f"local:{self.root.name}"
+        self.posix = os.name != "nt"
         self._procs: List[asyncio.subprocess.Process] = []
 
     def _abs(self, rel: str) -> Path:
@@ -313,7 +321,7 @@ class _E2BTerminal(Terminal):
 
 
 class E2BBackend(SandboxBackend):
-    ROOT = "/home/user/project"
+    ROOT = PROJECT_ROOT
 
     def __init__(self, sbx: Any) -> None:
         self.sbx = sbx
@@ -324,7 +332,10 @@ class E2BBackend(SandboxBackend):
         """Reconnect to the project's sandbox if still alive, else create one. Returns (backend, fresh)."""
         if not settings.e2b_api_key:
             raise SandboxUnavailable("E2B_API_KEY is not configured")
-        from e2b import AsyncSandbox
+        try:
+            from e2b import AsyncSandbox
+        except ImportError as exc:  # e.g. a DLL blocked by Windows Application Control in the Python that started the server
+            raise SandboxUnavailable(f"the e2b SDK cannot be loaded by this Python ({exc}). Start the backend with backend\venv\Scripts\python.exe") from exc
         timeout = settings.sandbox_idle_sec
         if project.get("sandbox_id"):
             try:
@@ -340,7 +351,7 @@ class E2BBackend(SandboxBackend):
                 template=template, timeout=timeout, api_key=settings.e2b_api_key,
                 metadata={"user_id": project["user_id"], "project_id": project["id"]})
         except Exception as exc:
-            raise SandboxUnavailable(f"could not create E2B sandbox: {exc}") from exc
+            raise SandboxUnavailable(f"could not create E2B sandbox from template {template!r}: {exc}") from exc
         backend = cls(sbx)
         await sbx.files.make_dir(cls.ROOT)
         return backend, True
@@ -387,7 +398,7 @@ class E2BBackend(SandboxBackend):
                     await r
 
         try:
-            r = await self.sbx.commands.run(command, cwd=self._abs(cwd), timeout=timeout,
+            r = await self.sbx.commands.run(command, cwd=self._abs(cwd), timeout=timeout, envs=COMMAND_ENV,
                                             on_stdout=collect, on_stderr=collect)
             return CommandResult(r.exit_code, "".join(chunks))
         except Exception as exc:  # CommandExitException (non-zero exit), timeouts, transport errors
@@ -397,7 +408,7 @@ class E2BBackend(SandboxBackend):
             return CommandResult(-1, "".join(chunks), str(exc))
 
     async def start_background(self, command: str, cwd: str = "", on_output: Optional[OnOutput] = None) -> None:
-        await self.sbx.commands.run(command, cwd=self._abs(cwd), background=True, timeout=0,
+        await self.sbx.commands.run(command, cwd=self._abs(cwd), background=True, timeout=0, envs=COMMAND_ENV,
                                     on_stdout=on_output, on_stderr=on_output)
 
     def host_url(self, port: int) -> str:
@@ -452,6 +463,7 @@ class _Live:
     last_used: float = 0.0
     tick: int = 0  # LRU order (wall clocks can tie on coarse-resolution platforms)
     warned: bool = False  # sandbox_expiring already sent for the current idle period
+    keepalive_at: float = 0.0  # last time the provider-side timeout was extended
 
 
 BackendFactory = Callable[[dict], Awaitable[tuple]]
@@ -528,7 +540,9 @@ class SandboxManager:
                 live.tick = self._next_tick()
                 live.warned = False
                 try:
-                    await live.backend.keepalive(self.settings.sandbox_idle_sec)
+                    if live.last_used - live.keepalive_at >= KEEPALIVE_EVERY or live.keepalive_at == 0.0:
+                        await live.backend.keepalive(self.settings.sandbox_idle_sec)
+                        live.keepalive_at = live.last_used
                     return live.backend
                 except Exception:
                     logger.info("sandbox for %s is gone; recreating", project_id)
@@ -540,7 +554,8 @@ class SandboxManager:
                 if self.on_fresh is not None:
                     task = asyncio.get_running_loop().create_task(self._safe_fresh(project, backend))
                     self.prewarm_tasks[project_id] = task
-            self._live[project_id] = _Live(backend, user_id, last_used=self._clock(), tick=self._next_tick())
+            now = self._clock()
+            self._live[project_id] = _Live(backend, user_id, last_used=now, tick=self._next_tick(), keepalive_at=now)
             await self.data.update_ide_project(project_id, sandbox_id=backend.sandbox_id, last_opened_at=time.time())
             return backend
 
@@ -619,8 +634,13 @@ class SandboxManager:
         self._reaper = spawn_reaper(self.reap_once, interval)
 
     async def _restore(self, backend: SandboxBackend, project_id: str) -> None:
-        for f in await self.data.list_snapshots(project_id):
-            await backend.write(f["path"], f["content"])
+        sem = asyncio.Semaphore(8)  # each write is a network round trip: do them concurrently
+
+        async def one(f: dict) -> None:
+            async with sem:
+                await backend.write(f["path"], f["content"])
+
+        await asyncio.gather(*(one(f) for f in await self.data.list_snapshots(project_id)))
 
     async def _evict_if_needed(self, user_id: str) -> None:
         mine = sorted((pid for pid, lv in self._live.items() if lv.user_id == user_id),
@@ -638,6 +658,24 @@ class SandboxManager:
         if len(content.encode("utf-8")) <= SNAPSHOT_MAX_BYTES:
             await self.data.upsert_snapshot(project_id, path, content)
         self.bus.publish(project_id, {"type": "file_changed", "path": path})
+
+    async def write_many(self, user_id: str, project_id: str, files: List[tuple]) -> List[str]:
+        """Write several (path, content) files concurrently; returns the cleaned paths written. Raises on the first bad path."""
+        cleaned = [(clean_path(p), c) for p, c in files]
+        if any(not p for p, _ in cleaned):
+            raise SandboxPathError("path required")
+        backend = await self.get(user_id, project_id)
+        sem = asyncio.Semaphore(8)
+
+        async def one(path: str, content: str) -> None:
+            async with sem:
+                await backend.write(path, content)
+                if len(content.encode("utf-8")) <= SNAPSHOT_MAX_BYTES:
+                    await self.data.upsert_snapshot(project_id, path, content)
+                self.bus.publish(project_id, {"type": "file_changed", "path": path})
+
+        await asyncio.gather(*(one(p, c) for p, c in cleaned))
+        return [p for p, _ in cleaned]
 
     async def delete_path(self, user_id: str, project_id: str, path: str) -> None:
         path = clean_path(path)

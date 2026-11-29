@@ -95,6 +95,36 @@ async def update_project(project_id: str, body: UpdateVideoProject, user: dict =
     return await ctx.data.update_video_project(user["_id"], project_id, **fields)
 
 
+@router.get("/projects/{project_id}/versions")
+async def list_versions(project_id: str, user: dict = Depends(current_user), ctx: RuntimeContext = Depends(get_ctx)):
+    """Timeline checkpoints, newest first (one per agent turn, plus pre-restore snapshots)."""
+    await _project(ctx, user, project_id)
+    return await ctx.data.list_video_versions(user["_id"], project_id)
+
+
+@router.post("/projects/{project_id}/undo")
+async def undo(project_id: str, user: dict = Depends(current_user), ctx: RuntimeContext = Depends(get_ctx)):
+    """Roll the timeline back to the newest checkpoint (consumed, so repeated calls walk further back)."""
+    await _project(ctx, user, project_id)
+    versions = await ctx.data.list_video_versions(user["_id"], project_id, with_timeline=True)
+    if not versions:
+        raise HTTPException(409, "Nothing to undo")
+    latest = versions[0]
+    await ctx.data.delete_video_version(latest["id"])
+    return await ctx.data.update_video_project(user["_id"], project_id, timeline=latest["timeline"])
+
+
+@router.post("/projects/{project_id}/versions/{version_id}/restore")
+async def restore_version(project_id: str, version_id: str, user: dict = Depends(current_user),
+                          ctx: RuntimeContext = Depends(get_ctx)):
+    project = await _project(ctx, user, project_id)
+    version = await ctx.data.get_video_version(user["_id"], project_id, version_id)
+    if version is None:
+        raise HTTPException(404, "Version not found")
+    await ctx.data.add_video_version(user["_id"], project_id, project["timeline"], "before restore")
+    return await ctx.data.update_video_project(user["_id"], project_id, timeline=version["timeline"])
+
+
 @router.delete("/projects/{project_id}")
 async def delete_project(project_id: str, user: dict = Depends(current_user), ctx: RuntimeContext = Depends(get_ctx)):
     if not await ctx.data.delete_video_project(user["_id"], project_id):

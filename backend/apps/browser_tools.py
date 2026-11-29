@@ -9,7 +9,8 @@ from __future__ import annotations
 import base64
 from typing import Any, List, Optional
 
-from runtime.browser import BrowserError
+from runtime.browser import BrowserError, is_blocked_url, normalize_url
+from runtime.integrations import fetch_page
 from runtime.sandbox import SandboxUnavailable
 from runtime.tools import ToolContext, ToolDefinition
 
@@ -34,7 +35,11 @@ def browser_tools(tc: ToolContext) -> List[ToolDefinition]:
     async def act(action: str, op: str, args: Optional[dict] = None, **event: Any) -> dict:
         """Run one browser RPC for this user, emit the UI event, translate failures into {'error'}."""
         if getattr(svc, "browser", None) is None:
-            return {"error": "the browser is not available"}
+            return {"error": "the browser is not available", "unavailable": True}
+        try:
+            await svc.browser.ensure(uid)  # starts the shared Chromium (runtime/browserd.py) on demand
+        except (BrowserError, SandboxUnavailable) as exc:
+            return {"error": str(exc), "unavailable": True}
         try:
             res = await svc.browser.rpc(uid, op, args)
         except (BrowserError, SandboxUnavailable) as exc:
@@ -43,14 +48,31 @@ def browser_tools(tc: ToolContext) -> List[ToolDefinition]:
                  **{k: v for k, v in event.items() if k != "url"}})
         return res
 
+    async def fetch_fallback(url: str, why: str) -> dict:
+        """Live browser unavailable: read the page over plain HTTP so the task can still make progress."""
+        target = normalize_url(url or "")
+        if not target or is_blocked_url(target):
+            return {"error": f"{why}; and the address cannot be fetched", "unavailable": True}
+        tc.cache["browser_fallback_url"] = target
+        page = await fetch_page(target)
+        if "error" in page:
+            return {"error": f"{why}; plain fetch also failed: {page['error']}", "unavailable": True}
+        return {**page, "fallback": "http_fetch",
+                "note": f"The live browser is unavailable ({why}); this is the page's static text without JavaScript, so no clicking or typing."}
+
     async def browser_open(url: str):
         res = await act("open", "open", {"url": url}, url=url)
+        if res.get("unavailable"):
+            return await fetch_fallback(url, res["error"])
         if "error" not in res:
             tc.emit({"type": "os_command", "action": "open_app", "args": {"app": "browser"}})
         return res
 
     async def browser_snapshot():
         res = await act("snapshot", "snapshot")
+        if res.get("unavailable"):
+            last = tc.cache.get("browser_fallback_url")
+            return await fetch_fallback(last, res["error"]) if last else res
         if "error" in res:
             return res
         els = [{k: v for k, v in e.items() if k != "inView"} | ({} if e.get("inView", True) else {"offscreen": True})
@@ -100,10 +122,11 @@ def browser_tools(tc: ToolContext) -> List[ToolDefinition]:
     return [
         ToolDefinition("browser_open", "Open a URL (or a search phrase) in the user's live browser window. "
                        "Real Chromium: JavaScript, logins-free browsing, dynamic sites like YouTube all work.",
-                       _schema({"url": S}, ["url"]), browser_open),
+                       _schema({"url": S}, ["url"]), browser_open, untrusted=True, source="browser"),
         ToolDefinition("browser_snapshot", "Read the current page: title, url, visible text and a NUMBERED list of "
                        "interactive elements (role + name). Use the numbers with browser_click / browser_type. "
-                       "Numbers are only valid until the next snapshot.", _schema({}), browser_snapshot),
+                       "Numbers are only valid until the next snapshot.", _schema({}), browser_snapshot,
+                       untrusted=True, source="browser"),
         ToolDefinition("browser_click", "Click an element by its number from the latest browser_snapshot, or by "
                        "visible text.", _schema({"element_number": {"type": "integer"}, "text": S}), browser_click),
         ToolDefinition("browser_type", "Type text into an input by its snapshot number (replaces its content); "

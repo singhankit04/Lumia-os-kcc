@@ -4,6 +4,7 @@ from __future__ import annotations
 from llm.client_factory import (
     ClientFactory,
     LLMProvider,
+    LlmError,
     LumiaLLMBridge,
     StreamChunk,
     parse_text_tool_calls,
@@ -12,6 +13,7 @@ from llm.client_factory import (
 __all__ = [
     "ClientFactory",
     "LLMProvider",
+    "LlmError",
     "LumiaLLMBridge",
     "StreamChunk",
     "parse_text_tool_calls",

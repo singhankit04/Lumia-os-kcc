@@ -10,6 +10,15 @@ from runtime.tools import ToolContext, ToolDefinition
 
 MAX_DELEGATION_DEPTH = 2
 MAX_RESULT_CHARS = 8000
+DELEGATION_TIMEOUT = 600.0  # seconds per delegated sub-session (session.meta["delegation_timeout"] overrides)
+
+
+def usage_tokens(ev: dict) -> int:
+    """Total tokens from a runner ``usage`` event (providers name the fields differently)."""
+    if ev.get("total_tokens"):
+        return int(ev["total_tokens"])
+    pairs = (("input_tokens", "output_tokens"), ("prompt_tokens", "completion_tokens"))
+    return max((int(ev.get(a) or 0) + int(ev.get(b) or 0) for a, b in pairs), default=0)
 
 
 def schema(props: dict, required: list | None = None) -> dict:
@@ -139,22 +148,66 @@ async def delegate(tc: ToolContext, app_id: str, task: str, project_id: str = ""
             return {"error": "project not found"}
         meta["project_id"] = project_id
 
+    if session.cancel_event.is_set():
+        return {"error": "cancelled"}
+    budget = session.meta.get("budget")  # one dict shared by the whole delegation tree (crew plans set it)
+    if budget is not None:
+        meta["budget"] = budget
+        if budget["used"] >= budget["limit"]:
+            return {"error": f"shared token budget exhausted ({budget['used']}/{budget['limit']} tokens)"}
+    timeout = float(session.meta.get("delegation_timeout", DELEGATION_TIMEOUT))
+    if "delegation_timeout" in session.meta:
+        meta["delegation_timeout"] = session.meta["delegation_timeout"]
+
     sub = await svc.session_store.create(app_id, user_id=tc.user_id, meta=meta)
     text: List[str] = []
-    ui_events = 0
-    async with sub.lock:
-        try:
+    counts = {"ui": 0, "tokens": 0}
+
+    async def run_sub() -> None:
+        async with sub.lock:
             llm, model = await svc.route(tc.user_id, target.app_id)
             async for ev in svc.make_runner(llm, model).run(sub, task, target):
-                if ev.get("type") == "text_delta":
+                kind = ev.get("type")
+                if kind == "text_delta":
                     text.append(ev.get("text", ""))
-                elif ev.get("type") in ("timeline_patch", "file_changed", "preview_ready", "chart", "render_started"):
-                    ui_events += 1
-        finally:
-            await svc.session_store.save(sub)
-    tc.emit({"type": "sub_agent_done", "app_id": app_id, "sub_session_id": sub.id, "ui_events": ui_events})
-    return {"app_id": app_id, "session_id": sub.id, "project_id": project_id or None,
-            "result": "".join(text).strip()[:MAX_RESULT_CHARS]}
+                elif kind == "usage":
+                    used = usage_tokens(ev)
+                    counts["tokens"] += used
+                    if budget is not None:
+                        budget["used"] += used
+                        if budget["used"] >= budget["limit"]:
+                            sub.cancel_event.set()  # budget gone: stop this sub-agent at its next checkpoint
+                elif kind in ("timeline_patch", "file_changed", "preview_ready", "chart", "render_started"):
+                    counts["ui"] += 1
+
+    async def inherit_cancel() -> None:
+        """A cancelled parent cancels its sub-sessions (the runner clears the flag at turn start, so keep re-setting it)."""
+        await session.cancel_event.wait()
+        while True:
+            sub.cancel_event.set()
+            await asyncio.sleep(0.05)
+
+    watcher = asyncio.ensure_future(inherit_cancel())
+    error = ""
+    try:
+        await asyncio.wait_for(run_sub(), timeout)
+    except asyncio.TimeoutError:
+        error = f"timed out after {timeout:g}s"
+        sub.cancel_event.set()
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+        await svc.session_store.save(sub)
+    if budget is not None and not counts["tokens"]:
+        budget["used"] += (len(task) + sum(len(t) for t in text)) // 4  # no usage reported: estimate (~4 chars/token)
+    tc.emit({"type": "sub_agent_done", "app_id": app_id, "sub_session_id": sub.id, "ui_events": counts["ui"]})
+    out = {"app_id": app_id, "session_id": sub.id, "project_id": project_id or None,
+           "result": "".join(text).strip()[:MAX_RESULT_CHARS]}
+    if error:
+        out["error"] = error
+    elif session.cancel_event.is_set():
+        out["error"] = "cancelled"
+    return out
 
 
 def delegation_tools(tc: ToolContext) -> List[ToolDefinition]:
@@ -166,13 +219,18 @@ def delegation_tools(tc: ToolContext) -> List[ToolDefinition]:
         if not tasks or len(tasks) > 4:
             return {"error": "provide 1-4 tasks"}
         coros = [delegate(tc, t.get("app_id", ""), t.get("task", ""), t.get("project_id", "")) for t in tasks]
-        return await asyncio.gather(*coros)
+        backstop = float(tc.session.meta.get("delegation_timeout", DELEGATION_TIMEOUT)) + 30
+        try:
+            outs = await asyncio.wait_for(asyncio.gather(*coros, return_exceptions=True), backstop)
+        except asyncio.TimeoutError:
+            return {"error": f"parallel delegation timed out after {backstop:g}s"}
+        return [{"error": f"{type(o).__name__}: {o}"} if isinstance(o, Exception) else o for o in outs]
 
     item = schema({"app_id": {"type": "string"}, "task": {"type": "string"}, "project_id": {"type": "string"}},
                   ["app_id", "task"])
     return [
         ToolDefinition("delegate_to_app", "Hand a task to another app's agent and get its final answer. "
-                       "IDE/video apps require project_id.", item, delegate_to_app, True),
+                       "IDE/video apps require project_id.", item, delegate_to_app, True, timeout=900),
         ToolDefinition("delegate_parallel", "Delegate up to 4 independent tasks to different apps at once.",
-                       schema({"tasks": {"type": "array", "items": item}}, ["tasks"]), delegate_parallel, True),
+                       schema({"tasks": {"type": "array", "items": item}}, ["tasks"]), delegate_parallel, True, timeout=900),
     ]

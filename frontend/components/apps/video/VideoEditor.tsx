@@ -7,6 +7,9 @@ import AgentChat from "@/components/chat/AgentChat";
 import { subscribeSessionEvents } from "@/hooks/useAgentSession";
 import { duplicateItem, findItem, removeItem, splitItem } from "@/lib/video/ops";
 import type { PatchOp, Timeline } from "@/lib/video/types";
+import Gallery from "./motion/Gallery";
+import GraphEditor from "./motion/GraphEditor";
+import { useMotionUi, useSelectedMotion, type MotionPlan } from "./motion/useMotion";
 import ExportDialog from "./ExportDialog";
 import Inspector from "./Inspector";
 import MediaLibrary from "./MediaLibrary";
@@ -16,9 +19,10 @@ import VideoPreview from "./VideoPreview";
 import { usePlayhead } from "./usePlayhead";
 import { useTimelineStore } from "./useTimelineStore";
 
-type Tab = "media" | "inspector" | "agent";
+type Tab = "media" | "motion" | "inspector" | "agent";
 const TABS: { id: Tab; label: string }[] = [
   { id: "media", label: "Media" },
+  { id: "motion", label: "Motion" },
   { id: "inspector", label: "Inspector" },
   { id: "agent", label: "Agent" },
 ];
@@ -51,6 +55,9 @@ export default function VideoEditor({ onBack }: { onBack: () => void }) {
   const rename = useTimelineStore((s) => s.rename);
   const lib = useAssets();
   const [tab, setTab] = useState<Tab>("media");
+  const motionSel = useSelectedMotion();
+  const bottom = useMotionUi((s) => s.bottom);
+  const setBottom = useMotionUi((s) => s.setBottom);
   const [exporting, setExporting] = useState<{ jobId?: string } | null>(null);
   const [title, setTitle] = useState(name);
   const root = useRef<HTMLDivElement>(null);
@@ -83,6 +90,8 @@ export default function VideoEditor({ onBack }: { onBack: () => void }) {
         const e = ev as { ops?: PatchOp[]; timeline?: Timeline };
         useTimelineStore.getState().applyPatch(e.ops ?? [], e.timeline);
         void refreshAssets(); // generated media (images, voiceover) may be new
+      } else if (ev.type === "plan_updated") {
+        useMotionUi.getState().setPlan((ev as { plan?: MotionPlan }).plan ?? null);
       } else if (ev.type === "render_started") {
         setExporting({ jobId: String((ev as { job_id?: string }).job_id ?? "") || undefined });
       }
@@ -180,8 +189,17 @@ export default function VideoEditor({ onBack }: { onBack: () => void }) {
           <div className="min-h-[190px] flex-[3]">
             <VideoPreview assetUrls={lib.urls} />
           </div>
-          <div className="min-h-[190px] flex-[2] border-t border-[var(--edge)]">
-            <TimelineView assets={lib.assets} />
+          <div className="flex min-h-[190px] flex-[2] flex-col border-t border-[var(--edge)]">
+            {motionSel && (
+              <div role="tablist" aria-label="Bottom panel" className="flex shrink-0 gap-1 px-2 py-1">
+                {(["timeline", "graph"] as const).map((b) => (
+                  <button key={b} role="tab" aria-selected={bottom === b} data-selected={bottom === b} onClick={() => setBottom(b)} className="control rounded-full px-3 py-1 text-[12px] font-medium capitalize">
+                    {b}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="min-h-0 flex-1">{motionSel && bottom === "graph" ? <GraphEditor item={motionSel} /> : <TimelineView assets={lib.assets} />}</div>
           </div>
         </div>
 
@@ -205,6 +223,9 @@ export default function VideoEditor({ onBack }: { onBack: () => void }) {
           <div className="min-h-0 flex-1">
             <div role="tabpanel" id="vp-media" aria-labelledby="vt-media" className={clsx("h-full", tab !== "media" && "hidden")}>
               <MediaLibrary lib={lib} />
+            </div>
+            <div role="tabpanel" id="vp-motion" aria-labelledby="vt-motion" className={clsx("h-full", tab !== "motion" && "hidden")}>
+              <Gallery />
             </div>
             <div role="tabpanel" id="vp-inspector" aria-labelledby="vt-inspector" className={clsx("h-full overflow-y-auto", tab !== "inspector" && "hidden")}>
               <Inspector />
